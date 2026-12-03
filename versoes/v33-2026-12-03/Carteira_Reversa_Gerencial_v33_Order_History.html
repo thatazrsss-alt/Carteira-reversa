@@ -2513,13 +2513,18 @@ function compile(){
   const ids=[N(get(r,"ean")),N(get(r,"codigo produto cliente")),eg,N(field(r,"sap"))].filter(Boolean);
   const fac=/^(cx|caixa|caixas)$/.test(u)?1:/^(plt|palet|palete|pallet)$/.test(u)?getCad({eg})?.cxPlt:null;
   const orig=amount(field(r,"initial")),qty=orig==null||!fac?null:orig*fac;
-  const rec={erp,eg,cnpj,cli,net,am,item,cap,created,vo,valid,ids,qty,unit:u,rawqty:orig,cancel:isCancelled32(r),name:text(field(r,"productName")),key:[erp,cnpj,cli,eg,cap||created,vo].join("|")};
+  const conv=k=>{const v=amount(field(r,k));return v==null||!fac?null:v*fac};
+  const updated=conv("updated"),marked=conv("carWith"),sem=conv("carWithout"),billed=conv("billed");
+  const pending=[updated,marked,sem,billed].every(v=>v!=null)?updated-marked-sem-billed:null;
+  const status=get(r,"status")||get(r,"status pedido")||get(r,"situacao");
+  const cancelDate=iso(get(r,"data de cancelamento")||get(r,"data cancelamento"));
+  const rec={erp,eg,cnpj,cli,net,am,item,cap,created,vo,valid,ids,qty,updated,marked,sem,billed,pending,status,cancelDate,unit:u,rawqty:orig,cancel:isCancelled32(r),name:text(field(r,"productName")),key:[erp,cnpj,cli,eg,cap||created,vo].join("|")};
   if(cnpj&&net){if(!cnpjs.has(cnpj))cnpjs.set(cnpj,new Set());cnpjs.get(cnpj).add(net)}
   const k=am&&item?[am,item,cli,eg].join("|"):"";
   if(k){let p=duplicates.get(k);if(p){if(JSON.stringify({...p,linekey:undefined})!==JSON.stringify(rec))conflicts.add(k);continue}duplicates.set(k,rec)}
   rec.linekey=k;os.push(rec)
  }
- for(const o of os)if(o.linekey&&conflicts.has(o.linekey))o.qty=null;
+ for(const o of os)if(o.linekey&&conflicts.has(o.linekey)){o.conflict=true;for(const k of ["qty","updated","marked","sem","billed","pending"])o[k]=null;}
  const orderGroups=by(os,o=>o.key),index=by([...orderGroups].map(([key,rows])=>({key,rows,erp:rows[0].erp,cnpj:rows[0].cnpj,eg:rows[0].eg,ids:new Set(rows.flatMap(x=>x.ids))})),g=>g.erp+"|"+g.cnpj);
  const hr=[],seen=new Set();
  for(const sh of hs)for(const r of sh.rows||[]){
@@ -2539,6 +2544,7 @@ function compile(){
   }
  }
  const proposals=[],claims=new Map();
+ add(cad,"9990021736709","130617");
  for(const h of entries){
   const pool=index.get(h.erp+"|"+h.cnpj)||[];
   const eanGroups=pool.filter(g=>h.ean&&g.ids.has(h.ean));
@@ -2557,7 +2563,20 @@ function compile(){
  for(const p of proposals){if(!p.group||claims.get(p.group.key).length!==1){remaining.push({...p,group:null,method:p.group?"Mais de uma entrada candidata":p.method});continue}
   linked.add(p.group.key);pairs.push(p)
  }
- cache={os,orderGroups,entries,pairs,remaining,linked,cnpjs,hasHistory:hs.length>0,hasOrder:order.length>0,conflicts:conflicts.size};return cache
+ // De-para aprovado na auditoria de substituições: não gera outra entrada History.
+ const swaps=new Set("23903:89193 23929:89219 384198:386342 74724:111906 74815:111914 88435:84137 97360:90670 37135:90886 313205:205377 154880:90852 17038:17459 176982:89219 21998:92247 88419:23531 97345:90845 77339:90712 97402:90910 386946:317958 211433:191668 310961:138396 14274:90696 37143:90910 386227:337386 319939:187807 288464:221804 319897:188367".split(" "));
+ const swapClaims=new Map(),swapProposal=[];
+ function qualifies(old,next){
+  if(!swaps.has(old.eg+":"+next.eg)||old.rows[0].cli!==next.rows[0].cli||!old.rows.every(o=>o.cancel)||!next.rows.some(o=>!o.cancel))return false;
+  const dates=old.rows.map(o=>o.cancelDate).filter(Boolean).sort(),news=next.rows.filter(o=>!o.cancel).map(o=>o.created).filter(Boolean).sort();
+  return dates.length&&news.length&&news[0]>=dates[dates.length-1]&&old.rows[0].vo&&old.rows[0].vo===next.rows[0].vo;
+ }
+ for(const p of pairs){const pool=index.get(p.h.erp+"|"+p.h.cnpj)||[],cand=pool.filter(g=>!linked.has(g.key)&&(qualifies(p.group,g)||qualifies(g,p.group)));
+  if(cand.length===1){const g=cand[0];swapProposal.push({p,g});if(!swapClaims.has(g.key))swapClaims.set(g.key,[]);swapClaims.get(g.key).push(p)}
+ }
+ let swapsLinked=0;
+ for(const {p,g} of swapProposal){if(swapClaims.get(g.key).length!==1)continue;linked.add(g.key);p.group={...p.group,rows:[...p.group.rows,...g.rows]};p.method+=" · substituição homologada";swapsLinked++}
+ cache={os,orderGroups,entries,pairs,remaining,linked,cnpjs,hasHistory:hs.length>0,hasOrder:order.length>0,conflicts:conflicts.size,swapsLinked};return cache
 }
 function scopeNet(o,net){return S.selected.has(o.net)&&(!net||o.net===net)}
 function scopeDates(valid,cap){const w=validityWindow(),a=E("captureStart").value,b=E("captureEnd").value;return (w.mode==="all"||valid&&(!w.start||valid>=w.start)&&(!w.end||valid<=w.end))&&(!(a||b)||cap&&(!a||cap>=a)&&(!b||cap<=b))}
@@ -2570,9 +2589,17 @@ function render(){
  ].map(x=>box(...x)).join("")+'</div>';
  if(i>0&&[b,mk,sw,p].every(x=>x!=null&&x>=0)){const vals=[["Entregue",b,"#11876a"],["Marcado",mk,"#3373b8"],["Sem remessa",sw,"#8194a7"],["Pendente",p,"#d69d40"]],den=vals.reduce((a,x)=>a+x[1],0);
  html+='<div class="cv32panel"><h3>Distribuição da quantidade atualizada</h3><div style="display:flex;height:22px;overflow:hidden;border-radius:7px;background:#e9eff3">'+vals.map(x=>'<div title="'+H(x[0]+": "+F(x[1]))+'" style="width:'+((den?x[1]/den:0)*100)+'%;background:'+x[2]+'"></div>').join("")+'</div><p class="cv32muted">'+vals.map(x=>H(x[0]+": "+F(x[1])+" CX")).join(" · ")+'</p></div>'}
- const c=compile();html+='<hr><h2>02 · Conferência independente — HISTORY × ORDER</h2><p class="cv32muted">Comparação de entradas no mesmo ERP, CNPJ e produto; captação ECC prioritária, validade original para vincular. Não altera o atendimento da Order. Qtd. pedida History em unidade de entrada; comparação em CX somente quando Order está em CX ou convertida pela CAD.</p>';
- if(!c.hasHistory||!c.hasOrder){panel.innerHTML=html+'<div class="cv32warning">Importe Order e History para habilitar a conferência. '+(!c.hasHistory?"History não importado.":"")+'</div>';currentExport=[];return}
+ const c=compile();
  const orderScope=c.os.filter(o=>scopeNet(o,net)&&scopeDates(o.valid,o.cap||o.created));
+ const activeLines=orderScope.filter(o=>!o.cancel);
+ const operationalCols=["Rede","Cliente EG","ERP","Pedido Ambev","Item","SKU EG","Produto","Captação ECC","Criação","Validade atual","Status","Original CX","Atualizada CX","Faturado CX","Marcado CX","Sem remessa CX","Pendente CX","Diferença original − movimentos CX","Diagnóstico"];
+ const opsRow=o=>{const residual=o.qty==null||o.updated==null?null:o.qty-o.updated;return [o.net,o.cli,o.erp,o.am,o.item,o.eg,o.name,o.cap,o.created,o.valid,o.status,o.qty,o.updated,o.billed,o.marked,o.sem,o.pending,residual,o.conflict?"Fotografia conflitante":residual==null||o.pending==null?"Campos/unidade não homologados":o.pending<-EPS?"Pendente negativo":Math.abs(residual)>EPS?"Original diferente da atualizada":"Fecha a conta"]};
+ const allOps=activeLines.map(opsRow),issuesOps=allOps.filter(x=>x[x.length-1]!=="Fecha a conta");
+ currentExport=[["Order linhas individuais",operationalCols,allOps],["Order divergencias",operationalCols,issuesOps]];
+ html+='<div class="cv32panel"><h3>Conferência operacional por linha · '+issuesOps.length+' ocorrências</h3><p class="cv32muted">Diferença = Original − (Faturado + Marcado + Sem remessa + Pendente). Equivale a Original − Atualizada. Uma diferença pode indicar alteração do pedido, não necessariamente erro. Valores negativos são preservados.</p>'+table(operationalCols,issuesOps.slice(0,100).map(row=>row.map(v=>typeof v==="number"?F(v):v==null?"N/D":v)))+'<p class="cv32muted">Até 100 ocorrências exibidas; exportação contém todas as linhas individuais.</p></div>';
+ html+='<hr><h2>02 · Conferência independente — HISTORY × ORDER</h2><p class="cv32muted">Comparação de entradas no mesmo ERP, CNPJ e produto; captação ECC prioritária, validade original para vincular. Entradas com vínculo usam a validade atual da Order; sem vínculo usam a validade History. A tabela vinculada mostra a jornada completa, inclusive linhas fora do recorte. Não altera o atendimento da Order. Qtd. pedida History em unidade de entrada; comparação em CX somente quando Order está em CX ou convertida pela CAD.</p>';
+ function exportNow(){const wb=XLSX.utils.book_new();for(const [name,cols,rr] of currentExport){const ws=XLSX.utils.aoa_to_sheet([cols,...rr]);XLSX.utils.book_append_sheet(wb,ws,name.slice(0,31))}saveBlob(new Blob([XLSX.write(wb,{bookType:"xlsx",type:"array"})],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),"Carteira_Reversa_Conferencia_v33.xlsx")}
+ if(!c.hasHistory||!c.hasOrder){panel.innerHTML=html+'<div class="cv32warning">Importe Order e History para habilitar a conferência cruzada. '+(!c.hasHistory?"History não importado.":"")+'</div><button class="btn primary" id="v33-export">Exportar linhas e divergências Order</button>';E("v33-export").onclick=exportNow;return}
  const scopedPairs=c.pairs.filter(z=>z.group.rows.some(o=>scopeNet(o,net)&&scopeDates(o.valid,o.cap||o.created)));
  const histOnly=c.remaining.filter(z=>{const n=netOf(z.h,c);return n&&S.selected.has(n)&&(!net||n===net)&&scopeDates(z.h.vo,z.h.cap)});
  const unknown=c.remaining.filter(z=>!netOf(z.h,c)&&scopeDates(z.h.vo,z.h.cap));
@@ -2581,7 +2608,7 @@ function render(){
  const mismatch=compare.filter(x=>x.diff==null||Math.abs(x.diff)>EPS||x.method.includes("conferência"));
  const entryOrder=sum(orderScope,"qty"),histTotal=sum([...scopedPairs.map(x=>x.h),...histOnly.map(x=>x.h)],"qty");
  html+='<div class="cv32grid">'+[
- ["Entrada Order · todas as situações",F(entryOrder)+" CX","Linhas no recorte, inclusive canceladas"],["Entrada History identificada no recorte",F(histTotal),"Inclui History sem Order de rede identificada"],["History sem vínculo",String(histOnly.length),"Chaves de entrada"],["Order sem vínculo",String(orderOnly.length),"Linhas individuais"],["Divergências / datas em conferência",String(mismatch.length),"Pares encontrados"],["History sem rede identificada",String(unknown.length),"Separado; não atribuir à rede selecionada"],["Canceladas Order",F(sum(orderScope.filter(o=>o.cancel),"qty"))+" CX","Fora da operação ativa"],["Conflitos de fotografias",String(c.conflicts),"Mesmo Ambev/item, dados divergentes"]
+ ["Entrada Order · todas as situações",F(entryOrder)+" CX","Linhas no recorte, inclusive canceladas"],["Entrada History identificada no recorte",F(histTotal),"Inclui History sem Order de rede identificada"],["History sem vínculo",String(histOnly.length),"Chaves de entrada"],["Order sem vínculo",String(orderOnly.length),"Linhas individuais"],["Divergências / datas em conferência",String(mismatch.length),"Pares encontrados"],["History sem rede identificada",String(unknown.length),"Todas as redes desconhecidas no recorte de datas"],["Canceladas Order",F(sum(orderScope.filter(o=>o.cancel),"qty"))+" CX","Fora da operação ativa"],["Conflitos de fotografias",String(c.conflicts),"Mesmo Ambev/item, dados divergentes"],["Substituições reconhecidas",String(c.swapsLinked),"De-para homologado, entrada History única"]
  ].map(x=>box(...x)).join("")+'</div>';
  const cols=["Rede / EG cliente","ERP","SKU / Produto","History (unidade entrada)","Order total CX","Order não cancelada CX","Order cancelada CX","Diferença","Critério"];
  const comparison=mismatch.map(x=>[x.oo[0].net+" / "+x.oo[0].cli,x.h.erp,x.oo[0].eg+" — "+x.oo[0].name,F(x.h.qty),F(x.gross),F(x.liveq),F(x.cq),F(x.diff),x.method]);
@@ -2590,10 +2617,10 @@ function render(){
  const oc=["Rede / EG","ERP","Pedido Ambev / Item","SKU","Produto","Original CX","Captação","Criação","Validade original","Status"];
  const ordRows=orderOnly.map(o=>[o.net+" / "+o.cli,o.erp,o.am+" / "+o.item,o.eg,o.name,F(o.qty),o.cap,o.created,o.vo,o.cancel?"Cancelado":"Não cancelado"]);
  const bridge=compare.map(x=>[x.oo[0].net+" / "+x.oo[0].cli,x.h.erp,x.oo[0].eg+" — "+x.oo[0].name,F(x.h.qty),F(x.gross),F(x.liveq),F(x.cq),F(x.diff),x.method]);
- currentExport=[["Confronto vinculado",cols,bridge],["Divergencias",cols,comparison],["History sem Order",hc,histRows],["Order sem History",oc,ordRows],["History sem rede",hc,unknown.map(x=>["Não identificada",x.h.cnpj,x.h.erp,x.h.ean||x.h.code,x.h.desc,F(x.h.qty),x.h.cap,x.h.vo,x.method])]];
+ currentExport.push(["Confronto vinculado",cols,bridge],["Divergencias",cols,comparison],["History sem Order",hc,histRows],["Order sem History",oc,ordRows],["History sem rede",hc,unknown.map(x=>["Não identificada",x.h.cnpj,x.h.erp,x.h.ean||x.h.code,x.h.desc,F(x.h.qty),x.h.cap,x.h.vo,x.method])]);
  html+='<div class="barrow"><button class="btn primary" id="v33-export">Exportar conferência completa (Excel)</button></div>';
- for(const [name,headers,rr] of currentExport.slice(1)){html+='<div class="cv32panel"><h3>'+H(name)+' · '+rr.length+'</h3>'+table(headers,rr.slice(0,100))+'<p class="cv32muted">Até 100 linhas exibidas; Excel contém todas.</p></div>'}
- panel.innerHTML=html;E("v33-export").onclick=()=>{const wb=XLSX.utils.book_new();for(const [name,cols,rr] of currentExport){const ws=XLSX.utils.aoa_to_sheet([cols,...rr]);XLSX.utils.book_append_sheet(wb,ws,name.slice(0,31))}saveBlob(new Blob([XLSX.write(wb,{bookType:"xlsx",type:"array"})],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}),"Carteira_Reversa_Conferencia_v33.xlsx")};
+ for(const [name,headers,rr] of currentExport.slice(3)){html+='<div class="cv32panel"><h3>'+H(name)+' · '+rr.length+'</h3>'+table(headers,rr.slice(0,100))+'<p class="cv32muted">Até 100 linhas exibidas; Excel contém todas.</p></div>'}
+ panel.innerHTML=html;E("v33-export").onclick=exportNow;
 }
 const prev=renderOrders;renderOrders=function(){prev();try{render()}catch(e){panel.innerHTML='<div class="cv32warning">Conferência v33: '+H(e.message)+'</div>';console.error(e)}};
 const prevAll=renderEverything;renderEverything=function(){prevAll();try{render()}catch(e){console.warn("v33",e)}};
