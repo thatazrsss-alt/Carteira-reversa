@@ -372,6 +372,34 @@ function chooseEntry33(rows){
  const recs=[...new Set(rows.flatMap(x=>x.rec||[]))],recLines=rows.filter(x=>(x.rec||[]).length).length;
  return {capture:creation||ecc,creation,ecc,vo,qty:conflict?null:selected.qty,plt:conflict?null:selected.plt??null,hl:conflict?null:selected.hl??null,source:selected,lines:rows.length,firstCandidates:candidates.length,recLines,recValues:recs,method:!creation?'Sem criação válida; entrada em conferência':conflict?'Primeira criação ambígua ou sem conversão':'Menor criação; menor validade original no empate'};
 }
+// REC: somente pares de códigos previamente homologados; identidade e datas da jornada são verificadas novamente.
+const REC_PAIRS33=new Set("23903:89193 23929:89219 384198:386342 74724:111906 74815:111914 88435:84137 97360:90670 37135:90886 313205:205377 154880:90852 17038:17459 176982:89219 21998:92247 88419:23531 97345:90845 77339:90712 97402:90910 386946:317958 211433:191668 310961:138396 14274:90696 37143:90910 386227:337386 319939:187807 288464:221804 319897:188367".split(" "));
+function correlateRec33(groups,entries){
+ const scopes=new Map(),proposals=[],claims=new Map(),oldClaims=new Map();
+ for(const [k,rs] of groups){const scope=k.split('|').slice(0,2).join('|');if(!scopes.has(scope))scopes.set(scope,[]);scopes.get(scope).push(k)}
+ const unique=(rs,f)=>[...new Set(rs.map(x=>x[f]).filter(Boolean))];
+ for(const keys of scopes.values())for(const old of keys){
+  const ors=groups.get(old),oe=entries.get(old);if(!ors.every(x=>x.cancel)||oe.qty==null||!oe.creation||!oe.vo)continue;
+  const oc=unique(ors,'cnpj'),ov=unique(ors,'vo'),oecc=unique(ors,'cap'),cancels=unique(ors,'cancelDate').sort();
+  if(oc.length!==1||ov.length!==1||oecc.length>1||!cancels.length)continue;
+  for(const next of keys){
+   if(!REC_PAIRS33.has(old.split('|')[2]+':'+next.split('|')[2]))continue;
+   const nrs=groups.get(next),ne=entries.get(next),nc=unique(nrs,'cnpj'),nv=unique(nrs,'vo'),necc=unique(nrs,'cap');
+   if(!nrs.some(x=>!x.cancel)||ne.qty==null||!ne.creation||ne.creation<oe.creation||ne.creation<cancels[cancels.length-1]||nc.length!==1||nc[0]!==oc[0]||nv.length!==1||nv[0]!==ov[0]||necc.length>1||Math.abs(oe.qty-ne.qty)>1e-6)continue;
+   // A ECC preenchida da substituta não pode apontar para uma entrada distinta.
+   if(necc.length&&necc[0]!== (oecc[0]||oe.creation))continue;
+   if(oecc.length&&oecc[0]>cancels[cancels.length-1])continue;
+   proposals.push({old,next,oe,ne});claims.set(next,(claims.get(next)||0)+1);oldClaims.set(old,(oldClaims.get(old)||0)+1);
+  }
+ }
+ const recs=[];
+ for(const p of proposals){if(claims.get(p.next)!==1||oldClaims.get(p.old)!==1)continue;
+  const canonical=p.old+'|'+p.oe.creation+'|'+p.oe.vo;
+  const e={...p.oe,canonical,recOld:p.old,recNew:p.next,lines:p.oe.lines+p.ne.lines,method:p.oe.method+' · ChaveREC: substituição exclusiva; mesma identidade, validade, quantidade e cronologia'};
+  entries.set(p.old,e);entries.set(p.next,e);recs.push({old:p.old,next:p.next,creation:p.oe.creation,ecc:p.oe.ecc,vo:p.oe.vo,qty:p.oe.qty});
+ }
+ S.rec33=recs;return entries;
+}
 function buildEntry33(rows){
  const groups=new Map(),maps=new WeakMap(),ratios=new Map(),recHeaders=new WeakMap();
  const raw=(r,n)=>{let m=r[FIELD_KEYS];let a=m&&maps.get(m);if(!a){a=new Map(Object.keys(r).map(k=>[norm(k),k]));if(m)maps.set(m,a)}return r[a.get(n)]};
@@ -380,10 +408,10 @@ function buildEntry33(rows){
   const v=amount(field(r,'initial')),qty=v==null||!fac?null:v*fac;
   const schema=r[FIELD_KEYS];let rh=schema&&recHeaders.get(schema);if(!rh){rh=Object.keys(r).filter(k=>/^(?:chave |cave )?rec$|caverec|chaverec|\berec\b|realoc/.test(norm(k)));if(schema)recHeaders.set(schema,rh)}
   const rec=rh.map(k=>[k,text(r[k])]).filter(x=>x[1]&&!/^(0(?:[.,]0+)?|nao|n|false|-)$/.test(norm(x[1]))).map(x=>x.join(': '));
-  const key=entryKey33(erp,cli,eg),row={rec,vo:iso(field(r,'originalValidity')),cap:iso(field(r,'captured')),created:iso(field(r,'created')),qty,plt:qty!=null&&ratio>0?qty/ratio:amount(field(r,'initialPlt')),hl:amount(field(r,'initialHL')),am:raw(r,'n pedido ambev'),item:raw(r,'numero do item'),cancel:isCancelled32(r)};
+  const key=entryKey33(erp,cli,eg),row={rec,cnpj:text(raw(r,'cnpj cliente')).replace(/\D/g,''),cancelDate:iso(raw(r,'data de cancelamento')),vo:iso(field(r,'originalValidity')),cap:iso(field(r,'captured')),created:iso(field(r,'created')),qty,plt:qty!=null&&ratio>0?qty/ratio:amount(field(r,'initialPlt')),hl:amount(field(r,'initialHL')),am:raw(r,'n pedido ambev'),item:raw(r,'numero do item'),cancel:isCancelled32(r)};
   if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);
  }
- return new Map([...groups].map(([k,v])=>[k,chooseEntry33(v)]));
+ return correlateRec33(groups,new Map([...groups].map(([k,v])=>[k,chooseEntry33(v)])));
 }
 function readOrders(rows){
  S.cancelled32=[];const seen33=new Map();const conflicts33=new Set();
@@ -1233,7 +1261,7 @@ function analysisRows(net=''){
  const k=[net,$('validityMode').value,$('referenceDate').value,$('validityEnd').value,$('captureStart').value,$('captureEnd').value,$('priorityMode').value,[...S.selected].sort().join('|')].join('§');
  if(S.analyticsCache.has(k))return S.analyticsCache.get(k);
  const chosen=S.data.orders.filter(o=>S.selected.has(o.network)&&(!net||o.network===net)&&passesDate(o)&&passesCapture(o));
- const seen=new Set();const r=chosen.map(o=>{const key=entryKey33(o.order,o.clientId,o.eg),e=!S.demo&&S.entry33?.get(key);if(!e)return analyze(o);const first=!seen.has(key);seen.add(key);const initial=first?e.qty:0;return analyze({...o,initial,initialPlt:first?e.plt:0,initialHL:first?e.hl:0,captured:e.capture,entryKey33:key,entryCarrier33:first,entryMethod33:e.method,issuesInitial:[...(o.issuesInitial||[]),...(first?[e.method]:['Entrada já contabilizada na mesma chave; movimentos mantidos'])]})});
+ const seen=new Set();const r=chosen.map(o=>{const key=entryKey33(o.order,o.clientId,o.eg),e=!S.demo&&S.entry33?.get(key);if(!e)return analyze(o);const canonical=e.canonical||key;const first=!seen.has(canonical);seen.add(canonical);const initial=first?e.qty:0;return analyze({...o,initial,initialPlt:first?e.plt:0,initialHL:first?e.hl:0,captured:e.capture,entryKey33:canonical,entryCarrier33:first,entryMethod33:e.method,issuesInitial:[...(o.issuesInitial||[]),...(first?[e.method]:['Entrada já contabilizada na mesma chave; movimentos mantidos'])]})});
  S.analyticsCache.set(k,r);if(S.analyticsCache.size>12)S.analyticsCache.delete(S.analyticsCache.keys().next().value);
  return r;
 }
@@ -2583,11 +2611,12 @@ function compile(){
    entries.push({...a,qty,ids,split,sourceItems:arr.length});
   }
  }
- const swaps=new Set("23903:89193 23929:89219 384198:386342 74724:111906 74815:111914 88435:84137 97360:90670 37135:90886 313205:205377 154880:90852 17038:17459 176982:89219 21998:92247 88419:23531 97345:90845 77339:90712 97402:90910 386946:317958 211433:191668 310961:138396 14274:90696 37143:90910 386227:337386 319939:187807 288464:221804 319897:188367".split(" "));
+ const swaps=REC_PAIRS33;
  function qualifies(old,next){
-  if(!swaps.has(old.eg+":"+next.eg)||old.rows[0].cli!==next.rows[0].cli||!old.rows.every(o=>o.cancel)||!next.rows.some(o=>!o.cancel))return false;
+  if(!swaps.has(old.eg+":"+next.eg)||old.erp!==next.erp||!old.cnpj||old.cnpj!==next.cnpj||old.rows[0].cli!==next.rows[0].cli||!old.rows.every(o=>o.cancel)||!next.rows.some(o=>!o.cancel))return false;
   const dates=old.rows.map(o=>o.cancelDate).filter(Boolean).sort(),news=next.rows.filter(o=>!o.cancel).map(o=>o.created).filter(Boolean).sort();
-  return dates.length&&news.length&&news[0]>=dates[dates.length-1]&&old.rows[0].vo&&old.rows[0].vo===next.rows[0].vo;
+  const oe=S.entry33?.get(entryKey33(old.erp,old.rows[0].cli,old.eg)),ne=S.entry33?.get(entryKey33(next.erp,next.rows[0].cli,next.eg));
+  return !!(oe?.canonical&&oe.canonical===ne?.canonical&&dates.length&&news.length&&news[0]>=dates[dates.length-1]&&old.rows[0].vo&&old.rows[0].vo===next.rows[0].vo);
  }
  const proposals=[],claims=new Map();
  add(cad,"9990021736709","130617");
@@ -2630,7 +2659,8 @@ function render(){
  const activeLines=orderScope.filter(o=>!o.cancel);
  const eligible=activeLines.filter(o=>["qty","updated","billed","marked","sem","pending"].every(k=>o[k]!=null));
  const partial=eligible.length!==activeLines.length;
- const groups=by(activeLines,keyOfEntry),entries=[...groups].map(([key,rows])=>({key,rows,e:entryMap.get(key)||chooseEntry33(rows)}));
+ const canonicalOf=o=>entryMap.get(keyOfEntry(o))?.canonical||keyOfEntry(o);
+ const groups=by(activeLines,canonicalOf),entries=[...groups].map(([key,rows])=>({key,rows,e:entryMap.get(keyOfEntry(rows[0]))||chooseEntry33(rows)}));
  const knownEntries=entries.filter(x=>x.e.qty!=null);
  const matched=knownEntries.filter(x=>x.rows.every(o=>["updated","billed","marked","sem","pending"].every(k=>o[k]!=null)));
  const movementKnown=activeLines.filter(o=>["updated","billed","marked","sem","pending"].every(k=>o[k]!=null));
@@ -2655,9 +2685,9 @@ function render(){
  const histOnly=c.remaining.filter(z=>{const n=netOf(z.h,c);return n&&S.selected.has(n)&&(!net||n===net)&&scopeDates(z.h.vo,z.h.cap)});
  const unknown=c.remaining.filter(z=>!netOf(z.h,c)&&scopeDates(z.h.vo,z.h.cap));
  const orderOnly=orderScope.filter(o=>!c.linked.has(o.key));
- const compare=scopedPairs.map(z=>{const h=z.h,oo=z.group.rows,live=oo.filter(o=>!o.cancel),cancel=oo.filter(o=>o.cancel),keys=[...new Set(oo.map(keyOfEntry))],gross=sum(keys.map(k=>entryMap.get(k)||{qty:null}),"qty"),liveq=sum(live,"qty"),cq=sum(cancel,"qty");const diff=gross==null||h.qty==null?null:gross-h.qty;return {h,oo,gross,liveq,cq,diff,method:z.method}});
+ const compare=scopedPairs.map(z=>{const h=z.h,oo=z.group.rows,live=oo.filter(o=>!o.cancel),cancel=oo.filter(o=>o.cancel),keys=[...new Map(oo.map(o=>[canonicalOf(o),entryMap.get(keyOfEntry(o))||{qty:null}])).values()],gross=sum(keys,"qty"),liveq=sum(live,"qty"),cq=sum(cancel,"qty");const diff=gross==null||h.qty==null?null:gross-h.qty;return {h,oo,gross,liveq,cq,diff,method:z.method}});
  const mismatch=compare.filter(x=>x.diff==null||Math.abs(x.diff)>EPS||x.method.includes("conferência"));
- const entryOrder=sum([...new Set(orderScope.map(keyOfEntry))].map(k=>entryMap.get(k)||{qty:null}),"qty"),histTotal=sum([...scopedPairs.map(x=>x.h),...histOnly.map(x=>x.h)],"qty");
+ const entryOrder=sum([...new Map(orderScope.map(o=>[canonicalOf(o),entryMap.get(keyOfEntry(o))||{qty:null}])).values()],"qty"),histTotal=sum([...scopedPairs.map(x=>x.h),...histOnly.map(x=>x.h)],"qty");
  html+='<div class="cv32grid">'+[
  ["Entrada Order · todas as situações",F(entryOrder)+" CX","Chaves únicas no recorte, inclusive canceladas"],["Entrada History identificada no recorte",F(histTotal),"Inclui History sem Order de rede identificada"],["History sem vínculo",F(sum(histOnly.map(z=>z.h),"qty")),"Qtd. pedida · "+histOnly.length+" chaves"],["Order sem vínculo",F(sum(orderOnly,"qty"))+" CX",orderOnly.length+" linhas individuais"],["Divergências / datas em conferência",String(mismatch.length),"Pares encontrados"],["Diferença nos pares vinculados",F(sum(compare,"diff"))+" CX","Order total − History; sinal preservado"],["History sem rede identificada",String(unknown.length),"Todas as redes desconhecidas no recorte de datas"],["Canceladas Order",F(sum(orderScope.filter(o=>o.cancel),"qty"))+" CX","Fora da operação ativa"],["Conflitos de fotografias",String(c.conflicts),"Mesmo Ambev/item, dados divergentes"],["Substituições candidatas",String(c.swapsLinked),"Regra de de-para; conferir aderência aos casos homologados"]
  ].map(x=>box(...x)).join("")+'</div>';
