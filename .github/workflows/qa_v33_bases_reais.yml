@@ -17,12 +17,15 @@ jobs:
           import csv,zipfile,io,json,collections,decimal,datetime
           from pathlib import Path
           D=decimal.Decimal
+          csv.field_size_limit(100000000)
           def rows(path):
               with zipfile.ZipFile(path) as z:
                   assert z.testzip() is None
                   name=next(n for n in z.namelist() if n.lower().endswith('.csv'))
-                  with z.open(name) as f:
-                      yield from csv.DictReader(io.TextIOWrapper(f,encoding='utf-8-sig'),delimiter=';')
+                  raw=z.read(name).rstrip(b'\0')
+                  try: txt=raw.decode('utf-8-sig')
+                  except UnicodeDecodeError:txt=raw.decode('cp1252')
+                  yield from csv.DictReader(io.StringIO(txt),delimiter=';')
           def val(x):
               s=str(x or '').strip()
               if not s:return None
