@@ -1,0 +1,138 @@
+name: QA v33 - bases reais Order History estoque
+on:
+  push:
+    branches: ['qa/skol-20261127']
+    paths: ['.github/workflows/qa_v33_bases_reais.yml','versoes/v33-2026-12-03/**']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir CSVs e preparar referência independente
+        run: |
+          python - <<'PY'
+          import csv,zipfile,io,json,collections,decimal,datetime
+          from pathlib import Path
+          D=decimal.Decimal
+          def rows(path):
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  name=next(n for n in z.namelist() if n.lower().endswith('.csv'))
+                  with z.open(name) as f:
+                      yield from csv.DictReader(io.TextIOWrapper(f,encoding='utf-8-sig'),delimiter=';')
+          def val(x):
+              s=str(x or '').strip()
+              if not s:return None
+              if ',' in s:s=s.replace('.','').replace(',','.')
+              try:return D(s)
+              except decimal.InvalidOperation:return None
+          def day(s):
+              for fmt in ('%d/%m/%Y','%Y-%m-%d'):
+                  try:return datetime.datetime.strptime(str(s)[:10],fmt).date().isoformat()
+                  except ValueError:pass
+              return ''
+          op='2026.11.27_10.22 ExportReportOrderItem ultimo.zip'
+          hp='2026.11.27_10.24 ExportReportOrderHistory ultimo.zip'
+          fields=['Qtd. Original','Qtd. Atualizada','Qtd. Faturada','Qtd. Carro com remessa','Qtd. Carro sem remessa']
+          seen={}; conflict=set(); counts=collections.Counter(); totals=collections.defaultdict(lambda:collections.defaultdict(D)); units=collections.Counter()
+          with open('/tmp/order33.ndjson','w') as f:
+              for r in rows(op):
+                  counts['raw']+=1;f.write(json.dumps(r,ensure_ascii=False)+'\n')
+                  p=r['Nº Pedido ERP'];c=r['Cliente EG'];sku=r['SKU EG']
+                  if not all((p,c,sku)) or 'TESTE' in p.upper():counts['excluded']+=1;continue
+                  k=(r['Nº Pedido Ambev'],r['Número do Item'],c,sku)
+                  if k in seen and all(k):
+                      if seen[k]!=r:conflict.add(k)
+                      counts['repeat']+=1;continue
+                  seen[k if all(k) else ('missing',counts['raw'])]=r
+          for k,r in seen.items():
+              if k in conflict:counts['conflict']+=1;continue
+              cancel='CANCELAD' in r['Status'].upper() or 'AGUARDANDO CANCELAMENTO' in r['Status'].upper() or bool(day(r['Data de Cancelamento']))
+              live=day(r['Data de Vencimento'])>='2026-11-27'
+              units[r['Unidade']]+=1
+              for scope,ok in [('all',True),('valid',live),('oxxo',live and r['Nome Rede']=='OXXO'),('shibata',live and 'SHIBATA' in r['Nome Rede'].upper())]:
+                  if not ok:continue
+                  counts[scope+'_lines']+=1
+                  if cancel:counts[scope+'_cancelled']+=1;continue
+                  if r['Unidade'].upper()!='CX':counts[scope+'_non_cx']+=1;continue
+                  x=[val(r[v]) for v in fields]
+                  if any(v is None for v in x):counts[scope+'_missing']+=1;continue
+                  counts[scope+'_cx']+=1
+                  for n,v in zip(['initial','updated','billed','marked','without'],x):totals[scope][n]+=v
+                  totals[scope]['pending']+=x[1]-x[2]-x[3]-x[4]
+          history_count=0
+          with open('/tmp/history33.ndjson','w') as f:
+              for r in rows(hp):
+                  history_count+=1;f.write(json.dumps(r,ensure_ascii=False)+'\n')
+          with zipfile.ZipFile('BASE_ESTOQUE 16.11.xlsx') as z:assert z.testzip() is None
+          print('QA_REFERENCE',json.dumps({'counts':dict(counts),'units':dict(units),'history_rows':history_count,'totals':{k:{a:str(b) for a,b in v.items()} for k,v in totals.items()}},ensure_ascii=False))
+          PY
+      - name: Executar motor real do HTML v33
+        run: |
+          cat > /tmp/qa33.cjs <<'JS'
+          const fs=require('fs'),vm=require('vm');
+          const html=fs.readFileSync('versoes/v33-2026-12-03/Carteira_Reversa_Gerencial_v33_Order_History.html','utf8');
+          const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(x=>x[1]);
+          scripts.forEach((s,i)=>new vm.Script(s,{filename:'script-'+i}));
+          const main=scripts.find(x=>x.includes('function readOrders(rows)'));
+          const tail=scripts.find(x=>x.includes('function compile(){')&&x.includes('v33-reconcile'));
+          const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i);if(i<0||j<0)throw Error('missing '+a+' '+b);return s.slice(i,j)};
+          const ctx=vm.createContext({console,Buffer,require,document:{getElementById:()=>null,createElement:()=>({})}});
+          vm.runInContext(scripts[0],ctx);
+          const pre=cut(main,'const CENTERS=','const formatDate=')+
+          cut(main,'  const ALIAS={',' function hasField')+
+          cut(main,' function hasField',' function parseWorkbook')+
+          cut(main,' function movementValue','  function renderFieldRecovery')+
+          cut(main,' function resolveVdRowOrigin','function makeImportWorker')+
+          cut(main,'function stockCenter','function stockLabel')+
+          cut(main,'function stockLabel','function validityWindow');
+          const funcs=main.split('\n').filter(l=>/^\s*(?:function (?:resolveCenter|inferGradeCenter|getIndexed|keyOf)\(|const keyOf=)/.test(l));
+          // Load dependencies as complete declarations from the original script by bracket scanning via acorn-free extraction.
+          function functionText(name){
+            const m=main.match(new RegExp('function '+name+'\\('));if(!m)return '';
+            const start=m.index;let i=main.indexOf('{',start),depth=1,j=i+1;
+            // declarations of these helpers end before the next line-level function; use known line markers where available.
+            const next=main.slice(start+1).search(/\n\s*(?:function |const |let |async function )/);
+            return next<0?'':main.slice(start,start+1+next);
+          }
+          const extra=['resolveCenter','inferGradeCenter','getIndexed'].map(functionText).join('\n');
+          const keyMatch=main.match(/(?:const|function) keyOf[^\n]*/);
+          const key=keyMatch?keyMatch[0]:'const keyOf=(...a)=>a.map(norm).join("|");';
+          const core=cut(tail,'const E=id=>','function scopeNet(o,net)');
+          // Avoid invoking DOM rendering. Parse the actual Order/History via Python's CSV output and actual CAD via embedded XLSX.
+          const order=fs.readFileSync('/tmp/order33.ndjson','utf8').trimEnd().split('\n').map(JSON.parse);
+          const history=fs.readFileSync('/tmp/history33.ndjson','utf8').trimEnd().split('\n').map(JSON.parse);
+          ctx.order=order;ctx.history=history;ctx.stockBytes=fs.readFileSync('BASE_ESTOQUE 16.11.xlsx');
+          const code=pre+'\n'+extra+'\n'+key+'\n'+core+String.raw`
+          const wb=XLSX.read(stockBytes,{type:'buffer'});
+          const cadName=wb.SheetNames.find(x=>norm(x)==='cad');
+          const cadRows=XLSX.utils.sheet_to_json(wb.Sheets[cadName],{defval:'',raw:false});
+          const makeSheet=(name,rows)=>({name,tab:name,rows,fields:Object.keys(rows[0]||{}),headerRow:1});
+          const osheet=makeSheet('Order',order),hsheet=makeSheet('History',history),csheet=makeSheet('CAD',cadRows);
+          osheet.type='orders';hsheet.type='history';csheet.type='cad';
+          const recognized=[classifyByColumns(osheet).role,classifyByColumns(hsheet).role,classifyByColumns(csheet).role];
+          prepRows(osheet);prepRows(hsheet);prepRows(csheet);
+          S.data.sourceOrders=order;S.chosen={history:[hsheet],cad:[csheet]};
+          S.data.cad=cadRows.map(r=>({eg:codeEG(field(r,'eg')),sap:text(field(r,'sap')),cxPlt:amount(field(r,'cxPlt')),name:text(field(r,'productName'))}));
+          S.indices={cadEG:indexMany(S.data.cad,x=>norm(x.eg)),cadNumeric:indexMany(S.data.cad,x=>numericEgKey(x.eg))};
+          S.data.orders=readOrders(order);convertOrderBalances();
+          const sumKnown=(rs,k)=>rs.reduce((a,r)=>a+(r[k]??0),0);
+          const result={recognized,stockSheets:wb.SheetNames,orderRead:S.orderReadStats,conflict:S.orderConflict33,cancelled:S.cancelled32.length,scopes:{}};
+          for(const [scope,rr] of [['all',S.data.orders],['valid',S.data.orders.filter(o=>o.validity>='2026-11-27')],['oxxo',S.data.orders.filter(o=>o.validity>='2026-11-27'&&o.network==='OXXO')],['shibata',S.data.orders.filter(o=>o.validity>='2026-11-27'&&norm(o.network).includes('shibata'))]]){
+            const eligible=rr.filter(o=>['initial','updated','billed','carWith','carWithout','pending'].every(k=>o[k]!=null));
+            result.scopes[scope]={groups:rr.length,knownGroups:eligible.length,unknownGroups:rr.length-eligible.length,knownLines:eligible.reduce((n,o)=>n+o.movementRows,0),totals:Object.fromEntries(['initial','updated','billed','carWith','carWithout','pending'].map(k=>[k,sumKnown(eligible,k)])),unclosed:eligible.filter(o=>Math.abs(o.updated-o.billed-o.carWith-o.carWithout-o.pending)>1e-6).length};
+          }
+          console.log('QA_V33_OPERACIONAL',JSON.stringify(result));
+          const c=compile();
+          const hr=c.entries.filter(h=>c.os.some?true:true);
+          const erps=new Set(c.os.map(o=>o.erp)),common=c.entries.filter(h=>erps.has(h.erp));
+          const active=c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27');
+          const linkedActive=active.filter(o=>c.linked.has(o.key));
+          console.log('QA_V33_HISTORY',JSON.stringify({entries:c.entries.length,commonERP:common.length,pairs:c.pairs.length,remaining:c.remaining.length,commonRemaining:c.remaining.filter(x=>erps.has(x.h.erp)).length,orderLines:c.os.length,activeLines:active.length,linkedActiveLines:linkedActive.length,linkedGroups:c.linked.size,swaps:c.swapsLinked,conflicts:c.conflicts,oxxo:c.pairs.filter(x=>x.h.erp==='69610056').map(x=>({ean:x.h.ean,qty:x.h.qty,egs:[...new Set(x.group.rows.map(o=>o.eg))]}))}));
+          `;
+          vm.runInContext(code,ctx,{timeout:360000});
+          JS
+          node --max-old-space-size=6144 /tmp/qa33.cjs
