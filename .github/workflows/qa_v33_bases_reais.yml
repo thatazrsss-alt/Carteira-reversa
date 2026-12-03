@@ -93,7 +93,7 @@ jobs:
           cut(main,'function stockCenter','function stockLabel')+
           cut(main,'function stockLabel','function validityWindow');
           const extra=cut(main,'function originTypeHint',' function initData')+cut(main,' function getIndexed',' const SPREADSHEET_EXT');
-          const key=cut(main,'function units(){','function originTypeHint')+'\nconst id=o=>[norm(o.network),norm(o.clientId||o.client)].join("|");\nconst today=()=>"2026-11-27";const $=id=>({value:id==="referenceDate"?"2026-11-27":id==="priorityMode"?"max":""});';
+          const key=cut(main,'function units(){','function originTypeHint')+'\nconst id=o=>[norm(o.network),norm(o.clientId||o.client)].join("|");\nconst today=()=>"2026-11-27";const formatDate=x=>x||"";const $=id=>({value:id==="referenceDate"?"2026-11-27":id==="priorityMode"?"max":""});';
           const core=cut(tail,'const E=id=>','function scopeNet(o,net)');
           const v31=scripts.find(x=>x.includes('function enrich31(rows)'));
           const plan=cut(v31,'const V31=','analysisRows=function(net=');
@@ -122,6 +122,8 @@ jobs:
           const fields=['qty','updated','billed','marked','sem','pending'];
           const rowScopes={};for(const [scope,rr] of [['all',c.os.filter(o=>!o.cancel)],['valid',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27')],['oxxo',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&o.net==='OXXO')],['shibata',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&norm(o.net).includes('shibata'))]]){const ok=rr.filter(o=>fields.every(k=>o[k]!=null));rowScopes[scope]={lines:rr.length,known:ok.length,totals:Object.fromEntries(fields.map(k=>[k,sumKnown(ok,k)])),unknown:rr.length-ok.length};}
           console.log('QA_V33_LINHAS',JSON.stringify(rowScopes));
+          const entryStats={};for(const [scope,rr] of [['all',c.os.filter(o=>!o.cancel)],['valid',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27')],['oxxo',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&o.net==='OXXO')],['shibata',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&norm(o.net).includes('shibata'))]]){const g=by(rr,o=>entryKey33(o.erp,o.cli,o.eg)),e=[...g].map(([k,rows])=>({key:k,rows,e:S.entry33.get(k)})),known=e.filter(x=>x.e?.qty!=null),complete=known.filter(x=>x.rows.every(o=>['updated','billed','marked','sem','pending'].every(k=>o[k]!=null)));entryStats[scope]={keys:e.length,known:known.length,unknown:e.length-known.length,entry:sumKnown(known.map(x=>x.e),'qty'),matchedKeys:complete.length,rateBase:sumKnown(complete.map(x=>x.e),'qty'),rateBilled:sumKnown(complete.flatMap(x=>x.rows),'billed'),rateMarked:sumKnown(complete.flatMap(x=>x.rows),'marked'),examples:e.filter(x=>x.e?.qty==null).slice(0,4).map(x=>({key:x.key,reason:x.e?.method,cap:x.e?.capture,candidates:x.e?.firstCandidates}))};}
+          console.log('QA_V33_ENTRADA_UNICA',JSON.stringify(entryStats));
           const erps=new Set(c.os.map(o=>o.erp)),common=c.entries.filter(h=>erps.has(h.erp));
           const active=c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27');
           const linkedActive=active.filter(o=>c.linked.has(o.key));
