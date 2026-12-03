@@ -1,0 +1,96 @@
+{
+  "scope": "Aprovação individual por ERP, Cliente EG, SKU original/substituto, data e quantidade. Não implica aprovação global do par.",
+  "approved": [
+    {
+      "erp": "8326722",
+      "cliente": "786519",
+      "original": "97402",
+      "substituto": "90910",
+      "qty": 20,
+      "criacao": "2026-11-19",
+      "validade": "2026-12-05",
+      "nomeOriginal": "TONICA ANTARCTICA LATA 350ML SH LI C/12",
+      "nomeSubstituto": "TONICA ANTARCTICA LT 350ML SH C/12 NPAL",
+      "validacao": "Confirmada pela usuária",
+      "data": "2026-12-03"
+    },
+    {
+      "erp": "8326722",
+      "cliente": "786519",
+      "original": "97345",
+      "substituto": "90845",
+      "qty": 10,
+      "criacao": "2026-11-19",
+      "validade": "2026-12-05",
+      "nomeOriginal": "GUARANA CHP ANTART LT 350ML SH LI C/12 N",
+      "nomeSubstituto": "GUARANA CHP ANTARCT LT350ML SH C/12 NPAL",
+      "validacao": "Confirmada pela usuária",
+      "data": "2026-12-03"
+    },
+    {
+      "erp": "8326722",
+      "cliente": "786519",
+      "original": "23929",
+      "substituto": "89219",
+      "qty": 12,
+      "criacao": "2026-11-19",
+      "validade": "2026-12-05",
+      "nomeOriginal": "GUARANA CHP ANTAR DIET PET 600ML CX C/12",
+      "nomeSubstituto": "GUARANA CHP ANTART DIET PET600ML CX C/12",
+      "validacao": "Confirmada pela usuária",
+      "data": "2026-12-03"
+    },
+    {
+      "erp": "8326722",
+      "cliente": "786519",
+      "original": "77339",
+      "substituto": "90712",
+      "qty": 22,
+      "criacao": "2026-11-19",
+      "validade": "2026-12-05",
+      "nomeOriginal": "CARACU LATA 350ML TWELVE PACK SHRINK",
+      "nomeSubstituto": "CARACU LATA 350ML SH C/12 NPAL",
+      "validacao": "Confirmada pela usuária",
+      "data": "2026-12-03"
+    },
+    {
+      "erp": "69610056",
+      "cliente": "916269",
+      "original": "74815",
+      "substituto": "111914",
+      "qty": 1035,
+      "criacao": "2026-11-25",
+      "validade": "2026-12-08",
+      "nomeOriginal": "LIPTON PESSEGO PET 1,5L CAIXA C/6",
+      "nomeSubstituto": "LIPTON PESSEGO PET 1,5 SHRINK C/6 HF",
+      "validacao": "Confirmada pela usuária",
+      "data": "2026-12-03"
+    },
+    {
+      "erp": "69610056",
+      "cliente": "916269",
+      "original": "74724",
+      "substituto": "111906",
+      "qty": 690,
+      "criacao": "2026-11-25",
+      "validade": "2026-12-08",
+      "nomeOriginal": "LIPTON LIMAO PET 1,5L CAIXA C/6",
+      "nomeSubstituto": "LIPTON LIMAO PET 1,5 SHRINK C/6 HF",
+      "validacao": "Confirmada pela usuária",
+      "data": "2026-12-03"
+    },
+    {
+      "erp": "69610056",
+      "cliente": "916269",
+      "original": "23903",
+      "substituto": "89193",
+      "qty": 1296,
+      "criacao": "2026-11-25",
+      "validade": "2026-12-08",
+      "nomeOriginal": "GUARANA CHP ANTARCTICA PET 600ML CX C/12",
+      "nomeSubstituto": "GUARANA CHP ANTARCTICA PET600ML CXC/12 N",
+      "validacao": "Confirmada pela usuária",
+      "data": "2026-12-03"
+    }
+  ]
+}
