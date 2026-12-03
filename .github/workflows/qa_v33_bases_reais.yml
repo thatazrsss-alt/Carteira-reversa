@@ -89,18 +89,8 @@ jobs:
           cut(main,' function resolveVdRowOrigin','function makeImportWorker')+
           cut(main,'function stockCenter','function stockLabel')+
           cut(main,'function stockLabel','function validityWindow');
-          const funcs=main.split('\n').filter(l=>/^\s*(?:function (?:resolveCenter|inferGradeCenter|getIndexed|keyOf)\(|const keyOf=)/.test(l));
-          // Load dependencies as complete declarations from the original script by bracket scanning via acorn-free extraction.
-          function functionText(name){
-            const m=main.match(new RegExp('function '+name+'\\('));if(!m)return '';
-            const start=m.index;let i=main.indexOf('{',start),depth=1,j=i+1;
-            // declarations of these helpers end before the next line-level function; use known line markers where available.
-            const next=main.slice(start+1).search(/\n\s*(?:function |const |let |async function )/);
-            return next<0?'':main.slice(start,start+1+next);
-          }
-          const extra=['resolveCenter','inferGradeCenter','getIndexed'].map(functionText).join('\n');
-          const keyMatch=main.match(/(?:const|function) keyOf[^\n]*/);
-          const key=keyMatch?keyMatch[0]:'const keyOf=(...a)=>a.map(norm).join("|");';
+          const extra=cut(main,'function originTypeHint',' function initData')+cut(main,' function getIndexed',' const SPREADSHEET_EXT');
+          const key='';
           const core=cut(tail,'const E=id=>','function scopeNet(o,net)');
           // Avoid invoking DOM rendering. Parse the actual Order/History via Python's CSV output and actual CAD via embedded XLSX.
           const order=fs.readFileSync('/tmp/order33.ndjson','utf8').trimEnd().split('\n').map(JSON.parse);
@@ -127,7 +117,6 @@ jobs:
           }
           console.log('QA_V33_OPERACIONAL',JSON.stringify(result));
           const c=compile();
-          const hr=c.entries.filter(h=>c.os.some?true:true);
           const erps=new Set(c.os.map(o=>o.erp)),common=c.entries.filter(h=>erps.has(h.erp));
           const active=c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27');
           const linkedActive=active.filter(o=>c.linked.has(o.key));
