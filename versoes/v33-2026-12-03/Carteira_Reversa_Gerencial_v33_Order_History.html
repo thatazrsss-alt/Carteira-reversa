@@ -106,10 +106,11 @@ function iso(x){
  if(x instanceof Date&&!isNaN(x))return x.toISOString().slice(0,10);
  if(typeof x==='number'&&x>35000&&x<90000)return new Date(Date.UTC(1899,11,30)+Math.round(x)*864e5).toISOString().slice(0,10);
  let s=text(x);if(!s)return '';
+ if(/^0{3}1[-/]0?1[-/]0?1(?:\D|$)/.test(s)||/^0?1[\/.-]0?1[\/.-]0001(?:\D|$)/.test(s))return '';
  const ymd=s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
  const dmy=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2}|\d{4})(?:\s|$)/);
  if(ymd){let y=+ymd[1],m=+ymd[2],d=+ymd[3];return m>=1&&m<=12&&d>=1&&d<=31?`${String(y).padStart(4,'0')}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`:'';}
- if(dmy){let d=+dmy[1],m=+dmy[2],y=+dmy[3];if(y<100)y+=y>=80?1900:2000;return m>=1&&m<=12&&d>=1&&d<=31?`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`:'';}
+ if(dmy){let d=+dmy[1],m=+dmy[2],y=+dmy[3];if(dmy[3].length===2&&y<100)y+=y>=80?1900:2000;return m>=1&&m<=12&&d>=1&&d<=31?`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`:'';}
  if(/^\d{5}$/.test(s))return iso(+s);
  return '';
 }
@@ -1065,7 +1066,7 @@ function analyze(o){
  if(o.pending==null)problems.push('Componentes incompletos: atualizada, com remessa, sem remessa ou faturado');
  if(o.initial==null)problems.push('Qtd. Original ausente');
  if(o.pending!=null&&o.pending<0)problems.push('Pendente negativo: verificar movimentos');
- if(o.initial>0&&o.billed!=null&&o.billed>o.initial)problems.push('Faturado superior ao original: indicador visual limitado a 100%, revisar conciliação');
+ if(o.initial>0&&o.billed!=null&&o.billed>o.initial)problems.push('Faturado superior à entrada atribuída: revisar a jornada; não limitar artificialmente o indicador');
  if(!o.validity)problems.push('Validade ausente');
  if(ch.mode==='VD'&&!sap)problems.push('CAD sem conversão validada EG → SAP; SAP da Order não substitui o de/para da CAD');
  if(ch.mode==='CD'){
@@ -1082,7 +1083,7 @@ function analyze(o){
    if(!skuGrade){problems.push('SKU EG da Order inválido para retirar o último dígito; sem cruzamento de grade');}
    else{
     const hits=getIndexed('gradeEG',keyOf(ch.center,skuGrade));
-    if(!hits.length){problems.push('Produto EG sem dígito final ('+skuGrade+') não encontrado na grade '+ch.center);}
+    if(!hits.length){const hasGrade=S.data.grade.some(g=>stockCenter(g.center,'CD')===ch.center);if(hasGrade)stock=0;problems.push('Produto EG sem dígito final ('+skuGrade+') não encontrado na grade '+ch.center+(hasGrade?' — sem estoque':' — grade do CDD ausente'));}
     else{
       stock=hits.some(g=>g.boxes==null)?null:hits.reduce((s,g)=>s+g.boxes,0);
       const gradeProd=hits.filter(g=>g.productionBoxes!=null);
@@ -1115,7 +1116,7 @@ function analyze(o){
       let stockRows=rows;
        if(rows.some(v=>/estoque|disponivel/i.test(v.attribute||'')))stockRows=rows.filter(v=>/estoque|disponivel/i.test(v.attribute||''));
        const multipleAttributes=new Set(stockRows.map(v=>norm(v.attribute)).filter(Boolean)).size>1;
-       const pallets=!stockRows.length?null:multipleAttributes||stockRows.some(v=>v.pallets==null)?null:stockRows.reduce((v,r)=>v+r.pallets,0);
+       const pallets=!stockRows.length?(S.data.vd.some(v=>stockCenter(v.origin,'VD')===c.list)?0:null):multipleAttributes||stockRows.some(v=>v.pallets==null)?null:stockRows.reduce((v,r)=>v+r.pallets,0);
       const allprod=getIndexed('prod',keyOf(o.eg,c.list)).length?getIndexed('prod',keyOf(o.eg,c.list)):S.data.production.filter(x=>productMatches(x.eg,o.eg)&&stockCenter(x.origin,'VD')===c.list);
        const nextDate=allprod.map(v=>v.date).filter(Boolean).sort()[0]||'';
        const stockStatus=[...new Set(allprod.map(v=>v.stockStatus).filter(Boolean))].join(' / ');
@@ -2321,7 +2322,7 @@ function cdAndMixed31(rows){
   if(r.channel!=="CD"||!(r.pending>0))continue;
   const key=[r.network,r.clientId,r.eg,r.center].map(N).join("|");
   const old=consumed.get(key)||0;
-  const stock=r.stock==null?(r.center&&gradeFromEG(r.eg)&&S.data.grade.some(g=>stockCenter(g.center,"CD")===r.center)?0:null):Math.max(0,r.stock);
+  const stock=r.stock==null?null:Math.max(0,r.stock);
   const covered=stock==null?null:Math.min(Math.max(0,stock-old),Math.max(0,r.pending));
   r.cdQualifiedCX=covered;
   r.cdUncoveredCX=covered==null?null:Math.max(0,r.pending-covered);
