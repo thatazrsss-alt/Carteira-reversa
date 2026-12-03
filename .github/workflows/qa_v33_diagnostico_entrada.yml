@@ -50,5 +50,17 @@ jobs:
               if len({x[3] for x in first})>1:
                   out['first_day_distinct_qty']+=1
                   if len(examples)<12:examples.append({'key':k,'rows':rs[:12]})
+          import re,unicodedata
+          def norm(x):return re.sub(r'[^a-z0-9]+',' ',unicodedata.normalize('NFKD',x).encode('ascii','ignore').decode().lower()).strip()
+          rec_headers=[c for c in cols if re.search(r'cave|chave|\berec\b|\brec\b|realoc',norm(c))]
+          rec_counts=collections.Counter();rec_examples=collections.defaultdict(list)
+          source=csv.DictReader(io.StringIO(txt),delimiter=';')
+          for r in source:
+              for c in rec_headers:
+                  v=str(r.get(c) or '').strip()
+                  if v and v not in ('0','0,00','0.00','-','Não','NAO'):
+                      rec_counts[c]+=1
+                      if len(rec_examples[c])<4:rec_examples[c].append(dict(erp=r['Nº Pedido ERP'],eg=r['SKU EG'],am=r['Nº Pedido Ambev'],item=r['Número do Item'],value=v,creation=r['Data de Criação'],status=r['Status']))
+          print('QA_REC_FIELDS',json.dumps(dict(headers=cols,rec_headers=rec_headers,counts=dict(rec_counts),examples=dict(rec_examples)),ensure_ascii=False))
           print('QA_DATES_CD',json.dumps({'capture_years':dict(dates),'sentinel_status':[(str(k),v) for k,v in sentinel.most_common(20)],'active':dict(out),'ambiguous_examples':examples,'oxxo_CD':[(str(k),v) for k,v in oxxo.most_common()],'oxxo_centers':[(str(k),v) for k,v in cdd.most_common(20)]},ensure_ascii=False))
           PY
