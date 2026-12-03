@@ -139,17 +139,23 @@ jobs:
             bump(k,{...o,prior:captured.slice(0,2),other:other.slice(0,2)});
           }
           console.log('P0_MANUAIS',JSON.stringify({counts:manualCounts,examples}));
-          const recIndex=by(c.os,o=>entryKey33(o.erp,o.cli,o.eg));const swaps=(S.rec33||[]).map(x=>({ ...x,oldRows:(recIndex.get(x.old)||[]).slice(0,4),newRows:(recIndex.get(x.next)||[]).slice(0,4)}));
+          const recIndex=by(c.os,o=>entryKey33(o.erp,o.cli,o.eg));const swaps=(S.rec33||[]).map(x=>({ ...x,oldRows:(recIndex.get(x.old)||[]),newRows:(recIndex.get(x.next)||[])}));
           console.log('P0_REC',JSON.stringify({total:swaps.length,examples:swaps.slice(0,8),covabra:swaps.filter(x=>x.old.startsWith('8326722|786519|'))}));
 
           const ay=S.data.orders.find(o=>o.order.trim()==='755471'&&o.clientId==='949167'&&o.eg==='181529'&&o.knownMovements34?.unknownRows>0);
           if(!ay||ay.knownMovements34.billed!==40||ay.knownMovements34.updated!==40||ay.knownMovements34.knownRows!==2||ay.knownMovements34.unknownRows!==1||ay.pending!==null)throw Error('AYUMI: regression');
           console.log('V34_AYUMI_ASSERT',JSON.stringify({erp:ay.order,client:ay.clientId,eg:ay.eg,subtotal:ay.knownMovements34,fullPending:ay.pending}));
           const safeCsv=(rows,keys)=>[keys.join(';'),...rows.map(r=>keys.map(k=>'"'+String(r[k]??'').replace(/"/g,'""')+'"').join(';'))].join('\n');
-          const exportRows=swaps.map(s=>{const a=s.oldRows.slice().sort((a,b)=>a.created.localeCompare(b.created))[0]||{},b=s.newRows.find(x=>!x.cancel)||{};return {rede:a.net,erp:a.erp,cliente:a.cli,sku_original:a.eg,produto_original:a.name,pedido_ambev_original:a.am,item_original:a.item,captacao_original:a.cap,criacao_original:a.created,cancelamento_original:a.cancelDate,status_original:a.status,sku_substituto:b.eg,produto_substituto:b.name,pedido_ambev_substituto:b.am,item_substituto:b.item,captacao_substituta:b.cap,criacao_substituta:b.created,status_substituto:b.status,validade_original:s.vo,entrada_cx:s.qty,pendente_substituto:b.pending,validacao:s.old==='8326722|786519|97402'&&s.next==='8326722|786519|90910'?'Confirmada usuaria':'Candidata - requer validacao'}}); 
+          const approved=JSON.parse(fs.readFileSync('versoes/v34-2026-12-03/CHAVEREC_HOMOLOGADAS.json','utf8')).approved;
+          const approvedMatch=s=>approved.some(a=>s.old===[a.erp,a.cliente,a.original].join('|')&&s.next===[a.erp,a.cliente,a.substituto].join('|')&&s.qty===a.qty&&s.creation===a.criacao&&s.vo===a.validade);
+          const exportRows=swaps.map(s=>{const a=s.oldRows.slice().sort((a,b)=>a.created.localeCompare(b.created))[0]||{},b=s.newRows.find(x=>!x.cancel)||{};return {rede:a.net,erp:a.erp,cliente:a.cli,sku_original:a.eg,produto_original:a.name,pedido_ambev_original:a.am,item_original:a.item,captacao_original:a.cap,criacao_original:a.created,cancelamento_original:a.cancelDate,status_original:a.status,sku_substituto:b.eg,produto_substituto:b.name,pedido_ambev_substituto:b.am,item_substituto:b.item,captacao_substituta:b.cap,criacao_substituta:b.created,status_substituto:b.status,validade_original:s.vo,entrada_cx:s.qty,pendente_substituto:b.pending,ean_original:a.ids?.[0]||'',ean_substituto:b.ids?.[0]||'',validacao:approvedMatch(s)?'Confirmada usuaria':'Candidata - requer validacao'}}); 
           fs.writeFileSync('/tmp/CHAVEREC_v34.csv','\uFEFF'+safeCsv(exportRows,Object.keys(exportRows[0])));
           fs.writeFileSync('/tmp/CHAVEREC_v34_evidencias.json',JSON.stringify(swaps,null,2));
-          console.log('V34_REC_EXPORT',JSON.stringify({count:exportRows.length,confirmed:exportRows.filter(x=>x.validacao==='Confirmada usuaria').length}));
+          const confirmed=exportRows.filter(x=>x.validacao==='Confirmada usuaria');
+          if(confirmed.length!==approved.length)throw Error('Cadastro de aprovacoes nao reconciliado: '+confirmed.length+' / '+approved.length);
+          const groupedRec=[...by(exportRows,r=>r.sku_original+'|'+r.sku_substituto).values()].map(rs=>({original:rs[0].sku_original,produto_original:rs[0].produto_original,substituto:rs[0].sku_substituto,produto_substituto:rs[0].produto_substituto,casos:rs.length,confirmados:rs.filter(r=>r.validacao==='Confirmada usuaria').length,ean_igual:rs.filter(r=>r.ean_original&&r.ean_original===r.ean_substituto).length,volume_cx:rs.reduce((n,r)=>n+r.entrada_cx,0),exemplo:rs.find(r=>r.validacao!=='Confirmada usuaria')||rs[0]})).sort((a,b)=>b.casos-a.casos);
+          fs.writeFileSync('/tmp/CHAVEREC_v34_resumo_pares.json',JSON.stringify(groupedRec,null,2));
+          console.log('V34_REC_EXPORT',JSON.stringify({count:exportRows.length,confirmed:confirmed.length,confirmedCX:confirmed.reduce((n,r)=>n+r.entrada_cx,0),pending:exportRows.length-confirmed.length,pairs:groupedRec.map(({exemplo,...x})=>x)}));
           const cdMissing=S.data.orders.filter(o=>o.network==='OXXO'&&o.validity>='2026-11-27'&&o.orderType==='ASCD').map(o=>({erp:o.order,cli:o.clientId,client:o.client,eg:o.eg,name:o.skuName,center:getDpar(o),pending:o.pending}));
           console.log('P0_OXXO_CD',JSON.stringify(cdMissing.slice(0,25)));
 
@@ -178,3 +184,4 @@ jobs:
           path: |
             /tmp/CHAVEREC_v34.csv
             /tmp/CHAVEREC_v34_evidencias.json
+            /tmp/CHAVEREC_v34_resumo_pares.json
