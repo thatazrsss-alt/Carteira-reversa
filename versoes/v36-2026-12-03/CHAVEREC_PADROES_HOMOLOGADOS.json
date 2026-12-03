@@ -1,0 +1,79 @@
+{
+  "data": "2026-12-03",
+  "scope": "18 padrões homologados pela usuária, condicionados a identidade individual, cronologia, exclusividade, volume e equivalência CAD. Sete pares anteriores têm apenas aprovações individuais; não expandir sem autorização.",
+  "pairs": [
+    {
+      "original": "384198",
+      "substituto": "386342"
+    },
+    {
+      "original": "88435",
+      "substituto": "84137"
+    },
+    {
+      "original": "37135",
+      "substituto": "90886"
+    },
+    {
+      "original": "97360",
+      "substituto": "90670"
+    },
+    {
+      "original": "154880",
+      "substituto": "90852"
+    },
+    {
+      "original": "313205",
+      "substituto": "205377"
+    },
+    {
+      "original": "17038",
+      "substituto": "17459"
+    },
+    {
+      "original": "176982",
+      "substituto": "89219"
+    },
+    {
+      "original": "21998",
+      "substituto": "92247"
+    },
+    {
+      "original": "88419",
+      "substituto": "23531"
+    },
+    {
+      "original": "310961",
+      "substituto": "138396"
+    },
+    {
+      "original": "386946",
+      "substituto": "317958"
+    },
+    {
+      "original": "211433",
+      "substituto": "191668"
+    },
+    {
+      "original": "319939",
+      "substituto": "187807"
+    },
+    {
+      "original": "14274",
+      "substituto": "90696"
+    },
+    {
+      "original": "386227",
+      "substituto": "337386"
+    },
+    {
+      "original": "37143",
+      "substituto": "90910"
+    },
+    {
+      "original": "319897",
+      "substituto": "188367"
+    }
+  ],
+  "cad": "Verificar fator HL por CX e quantidade de unidades por venda. Se diferentes ou ausentes, segregar para conferência; não copiar conversão PLT do SKU original para o substituto."
+}
