@@ -87,19 +87,21 @@ jobs:
           vm.runInContext(scripts[0],ctx);
           const pre=cut(main,'const CENTERS=','const formatDate=')+
           cut(main,'  const ALIAS={',' function hasField')+
-          cut(main,' function hasField',' function parseWorkbook')+
+          cut(main,' function hasField',' function movementValue')+
           cut(main,' function movementValue','  function renderFieldRecovery')+
           cut(main,' function resolveVdRowOrigin','function makeImportWorker')+
           cut(main,'function stockCenter','function stockLabel')+
           cut(main,'function stockLabel','function validityWindow');
           const extra=cut(main,'function originTypeHint',' function initData')+cut(main,' function getIndexed',' const SPREADSHEET_EXT');
-          const key='';
+          const key=cut(main,'function units(){','function originTypeHint')+'\nconst id=o=>[norm(o.network),norm(o.clientId||o.client)].join("|");\nconst today=()=>"2026-11-27";const $=id=>({value:id==="referenceDate"?"2026-11-27":id==="priorityMode"?"max":""});';
           const core=cut(tail,'const E=id=>','function scopeNet(o,net)');
+          const v31=scripts.find(x=>x.includes('function enrich31(rows)'));
+          const plan=cut(v31,'const V31=','analysisRows=function(net=');
           // Avoid invoking DOM rendering. Parse the actual Order/History via Python's CSV output and actual CAD via embedded XLSX.
           const order=fs.readFileSync('/tmp/order33.ndjson','utf8').trimEnd().split('\n').map(JSON.parse);
           const history=fs.readFileSync('/tmp/history33.ndjson','utf8').trimEnd().split('\n').map(JSON.parse);
           ctx.order=order;ctx.history=history;ctx.stockBytes=fs.readFileSync('BASE_ESTOQUE 16.11.xlsx');
-          const code=pre+'\n'+extra+'\n'+key+'\n'+core+String.raw`
+          const code=pre+'\n'+extra+'\n'+key+'\n'+core+'\nfunction analysisRows(){} function managerOrders(){} function metricSummary(){} function renderOrders(){} function renderEverything(){} function renderPreview(){} function emailSubject(){}\n'+plan+String.raw`
           const wb=XLSX.read(stockBytes,{type:'buffer'});
           const cadName=wb.SheetNames.find(x=>norm(x)==='cad');
           const cadRows=XLSX.utils.sheet_to_json(wb.Sheets[cadName],{defval:'',raw:false});
@@ -108,10 +110,7 @@ jobs:
           osheet.type='orders';hsheet.type='history';csheet.type='cad';
           const recognized=[classifyByColumns(osheet).role,classifyByColumns(hsheet).role,classifyByColumns(csheet).role];
           prepRows(osheet);prepRows(hsheet);prepRows(csheet);
-          S.data.sourceOrders=order;S.chosen={history:[hsheet],cad:[csheet]};
-          S.data.cad=cadRows.map(r=>({eg:codeEG(field(r,'eg')),sap:text(field(r,'sap')),cxPlt:amount(field(r,'cxPlt')),name:text(field(r,'productName'))}));
-          S.indices={cadEG:indexMany(S.data.cad,x=>norm(x.eg)),cadNumeric:indexMany(S.data.cad,x=>numericEgKey(x.eg))};
-          S.data.orders=readOrders(order);convertOrderBalances();
+          S.sheets=[osheet,hsheet];parseWorkbook({name:'BASE_ESTOQUE 16.11.xlsx'},wb);fromSheets();
           const sumKnown=(rs,k)=>rs.reduce((a,r)=>a+(r[k]??0),0);
           const result={recognized,stockSheets:wb.SheetNames,orderRead:S.orderReadStats,conflict:S.orderConflict33,cancelled:S.cancelled32.length,scopes:{}};
           for(const [scope,rr] of [['all',S.data.orders],['valid',S.data.orders.filter(o=>o.validity>='2026-11-27')],['oxxo',S.data.orders.filter(o=>o.validity>='2026-11-27'&&o.network==='OXXO')],['shibata',S.data.orders.filter(o=>o.validity>='2026-11-27'&&norm(o.network).includes('shibata'))]]){
@@ -120,10 +119,21 @@ jobs:
           }
           console.log('QA_V33_OPERACIONAL',JSON.stringify(result));
           const c=compile();
+          const fields=['qty','updated','billed','marked','sem','pending'];
+          const rowScopes={};for(const [scope,rr] of [['all',c.os.filter(o=>!o.cancel)],['valid',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27')],['oxxo',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&o.net==='OXXO')],['shibata',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&norm(o.net).includes('shibata'))]]){const ok=rr.filter(o=>fields.every(k=>o[k]!=null));rowScopes[scope]={lines:rr.length,known:ok.length,totals:Object.fromEntries(fields.map(k=>[k,sumKnown(ok,k)])),unknown:rr.length-ok.length};}
+          console.log('QA_V33_LINHAS',JSON.stringify(rowScopes));
           const erps=new Set(c.os.map(o=>o.erp)),common=c.entries.filter(h=>erps.has(h.erp));
           const active=c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27');
           const linkedActive=active.filter(o=>c.linked.has(o.key));
           console.log('QA_V33_HISTORY',JSON.stringify({entries:c.entries.length,commonERP:common.length,pairs:c.pairs.length,remaining:c.remaining.length,commonRemaining:c.remaining.filter(x=>erps.has(x.h.erp)).length,orderLines:c.os.length,activeLines:active.length,linkedActiveLines:linkedActive.length,linkedGroups:c.linked.size,swaps:c.swapsLinked,conflicts:c.conflicts,oxxo:c.pairs.filter(x=>x.h.erp==='69610056').map(x=>({ean:x.h.ean,qty:x.h.qty,egs:[...new Set(x.group.rows.map(o=>o.eg))]}))}));
+          const stockSummary={roles:Object.fromEntries(Object.entries(S.chosen).map(([k,v])=>[k,v.map(s=>s.tab)])),dataCounts:Object.fromEntries(['cad','malha','vd','grade','production','dpar'].map(k=>[k,S.data[k].length])),networks:{}};
+          for(const network of ['OXXO','SHIBATA']){
+            const rr=S.data.orders.filter(o=>norm(o.network).includes(norm(network))&&o.validity>='2026-11-27').map(o=>{const d=getDpar(o);S.channels[id(o)]={mode:o.orderType==='ASCD'?'CD':'VD',center:d.center,origin:'QA'};return analyze(o)});
+            const p=enrich31(rr),bad=p.cars.filter(c=>c.plt<24-1e-6||c.plt>28+1e-6||c.parts.some(x=>x.row.clientId!==c.clientId||!x.row.originDetails.some(o=>o.center===c.origin&&o.source!=='Estoque SP / sem Malha')));
+            const vd=rr.filter(r=>r.channel==='VD'&&r.pending>0),cd=rr.filter(r=>r.channel==='CD'&&r.pending>0),converted=vd.filter(r=>r.v31.whole!=null);
+            stockSummary.networks[network]={rows:rr.length,vd:vd.length,cd:cd.length,carCount:p.cars.length,badCars:bad.length,vdConverted:converted.length,vdBalanceError:converted.filter(r=>Math.abs(r.pendingPlt-r.v31.load-r.v31.noLoad-r.v31.desqualified-r.v31.fraction)>1e-5).length,cdStockKnown:cd.filter(r=>r.stock!=null).length,withoutMalha:vd.filter(r=>r.originDetails.some(o=>o.source==='Estoque SP / sem Malha')).length,heuristicPlans:p.plans.filter(x=>x.opt.includes('heurística')).length};
+          }
+          console.log('QA_V33_ESTOQUE',JSON.stringify(stockSummary));
           `;
           vm.runInContext(code,ctx,{timeout:360000});
           JS
