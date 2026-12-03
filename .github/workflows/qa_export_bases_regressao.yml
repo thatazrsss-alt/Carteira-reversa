@@ -1,0 +1,19 @@
+name: QA export bases para regressao local
+on:
+  push:
+    branches: [qa/skol-20261127]
+    paths: ['.github/workflows/qa_export_bases_regressao.yml']
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bases-regressao
+          path: |
+            2026.11.27_10.22 ExportReportOrderItem ultimo.zip
+            2026.11.27_10.24 ExportReportOrderHistory ultimo.zip
+            BASE_ESTOQUE 16.11.xlsx
+          if-no-files-found: error
+          retention-days: 1
