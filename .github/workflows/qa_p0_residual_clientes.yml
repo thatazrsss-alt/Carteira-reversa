@@ -1,0 +1,256 @@
+name: QA P0 - cliente e entrada manual residual
+on:
+  push:
+    branches: ['qa/skol-20261127']
+    paths: ['.github/workflows/qa_p0_residual_clientes.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir CSVs e preparar referência independente
+        run: |
+          python - <<'PY'
+          import csv,zipfile,io,json,collections,decimal,datetime
+          from pathlib import Path
+          D=decimal.Decimal
+          csv.field_size_limit(100000000)
+          def rows(path):
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  name=next(n for n in z.namelist() if n.lower().endswith('.csv'))
+                  raw=z.read(name).rstrip(b'\0')
+                  try: txt=raw.decode('utf-8-sig')
+                  except UnicodeDecodeError:txt=raw.decode('cp1252')
+                  yield from csv.DictReader(io.StringIO(txt),delimiter=';')
+          def val(x):
+              s=str(x or '').strip()
+              if not s:return None
+              if ',' in s:s=s.replace('.','').replace(',','.')
+              try:return D(s)
+              except decimal.InvalidOperation:return None
+          def day(s):
+              for fmt in ('%d/%m/%Y','%Y-%m-%d'):
+                  try:return datetime.datetime.strptime(str(s)[:10],fmt).date().isoformat()
+                  except ValueError:pass
+              return ''
+          op='2026.11.27_10.22 ExportReportOrderItem ultimo.zip'
+          hp='2026.11.27_10.24 ExportReportOrderHistory ultimo.zip'
+          fields=['Qtd. Original','Qtd. Atualizada','Qtd. Faturada','Qtd. Carro com remessa','Qtd. Carro sem remessa']
+          seen={}; conflict=set(); counts=collections.Counter(); totals=collections.defaultdict(lambda:collections.defaultdict(D)); units=collections.Counter()
+          with open('/tmp/order33.ndjson','w') as f:
+              for r in rows(op):
+                  counts['raw']+=1;f.write(json.dumps(r,ensure_ascii=False)+'\n')
+                  p=r['Nº Pedido ERP'];c=r['Cliente EG'];sku=r['SKU EG']
+                  if not all((p,c,sku)) or 'TESTE' in p.upper():counts['excluded']+=1;continue
+                  k=(r['Nº Pedido Ambev'],r['Número do Item'],c,sku)
+                  if k in seen and all(k):
+                      if seen[k]!=r:conflict.add(k)
+                      counts['repeat']+=1;continue
+                  seen[k if all(k) else ('missing',counts['raw'])]=r
+          for k,r in seen.items():
+              if k in conflict:counts['conflict']+=1;continue
+              cancel='CANCELAD' in r['Status'].upper() or 'AGUARDANDO CANCELAMENTO' in r['Status'].upper() or bool(day(r['Data de Cancelamento']))
+              live=day(r['Data de Vencimento'])>='2026-11-27'
+              units[r['Unidade']]+=1
+              for scope,ok in [('all',True),('valid',live),('oxxo',live and r['Nome Rede']=='OXXO'),('shibata',live and 'SHIBATA' in r['Nome Rede'].upper())]:
+                  if not ok:continue
+                  counts[scope+'_lines']+=1
+                  if cancel:counts[scope+'_cancelled']+=1;continue
+                  if r['Unidade'].upper()!='CX':counts[scope+'_non_cx']+=1;continue
+                  x=[val(r[v]) for v in fields]
+                  if any(v is None for v in x):counts[scope+'_missing']+=1;continue
+                  counts[scope+'_cx']+=1
+                  for n,v in zip(['initial','updated','billed','marked','without'],x):totals[scope][n]+=v
+                  totals[scope]['pending']+=x[1]-x[2]-x[3]-x[4]
+          history_count=0
+          with open('/tmp/history33.ndjson','w') as f:
+              for r in rows(hp):
+                  history_count+=1;f.write(json.dumps(r,ensure_ascii=False)+'\n')
+          with zipfile.ZipFile('BASE_ESTOQUE 16.11.xlsx') as z:assert z.testzip() is None
+          print('QA_REFERENCE',json.dumps({'counts':dict(counts),'units':dict(units),'history_rows':history_count,'totals':{k:{a:str(b) for a,b in v.items()} for k,v in totals.items()}},ensure_ascii=False))
+          PY
+      - name: Executar motor real do HTML v33
+        run: |
+          cat > /tmp/qa33.cjs <<'JS'
+          const fs=require('fs'),vm=require('vm');
+          const html=fs.readFileSync('versoes/v36-2026-12-03/Carteira_Reversa_Gerencial_v36_CAD_QA.html','utf8');
+          const scripts=[...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(x=>x[1]);
+          scripts.forEach((s,i)=>new vm.Script(s,{filename:'script-'+i}));
+          const main=scripts.find(x=>x.includes('function readOrders(rows)'));
+          const tail=scripts.find(x=>x.includes('function compile(){')&&x.includes('v33-reconcile'));
+          const cut=(s,a,b)=>{const i=s.indexOf(a),j=s.indexOf(b,i);if(i<0||j<0)throw Error('missing '+a+' '+b);return s.slice(i,j)};
+          const ctx=vm.createContext({console,Buffer,require,fs,document:{getElementById:()=>null,createElement:()=>({})}});
+          vm.runInContext(scripts[0],ctx);
+          const pre=cut(main,'const CENTERS=','const formatDate=')+
+          cut(main,'  const ALIAS={',' function hasField')+
+          cut(main,' function hasField',' function movementValue')+
+          cut(main,' function movementValue','  function renderFieldRecovery')+
+          cut(main,' function resolveVdRowOrigin','function makeImportWorker')+
+          cut(main,'function stockCenter','function stockLabel')+
+          cut(main,'function stockLabel','function validityWindow');
+          const extra=cut(main,'function originTypeHint',' function initData')+cut(main,' function getIndexed',' const SPREADSHEET_EXT');
+          const key=cut(main,'function units(){','function originTypeHint')+'\nconst id=o=>[norm(o.network),norm(o.clientId||o.client)].join("|");\nconst today=()=>"2026-11-27";const formatDate=x=>x||"";const $=id=>({value:id==="referenceDate"?"2026-11-27":id==="priorityMode"?"max":""});';
+          const core=cut(tail,'const E=id=>','function scopeNet(o,net)');
+          const v31=scripts.find(x=>x.includes('function enrich31(rows)'));
+          const plan=cut(v31,'const V31=','analysisRows=function(net=');
+          // Avoid invoking DOM rendering. Parse the actual Order/History via Python's CSV output and actual CAD via embedded XLSX.
+          const order=fs.readFileSync('/tmp/order33.ndjson','utf8').trimEnd().split('\n').map(JSON.parse);
+          const history=fs.readFileSync('/tmp/history33.ndjson','utf8').trimEnd().split('\n').map(JSON.parse);
+          ctx.order=order;ctx.history=history;ctx.stockBytes=fs.readFileSync('BASE_ESTOQUE 16.11.xlsx');
+          const code=pre+'\n'+extra+'\n'+key+'\n'+core+'\nfunction analysisRows(){} function managerOrders(){} function metricSummary(){} function renderOrders(){} function renderEverything(){} function renderPreview(){} function emailSubject(){}\n'+plan+String.raw`
+          const wb=XLSX.read(stockBytes,{type:'buffer'});
+          const cadName=wb.SheetNames.find(x=>norm(x)==='cad');
+          const cadRows=XLSX.utils.sheet_to_json(wb.Sheets[cadName],{defval:'',raw:false});
+          const makeSheet=(name,rows)=>({name,tab:name,rows,fields:Object.keys(rows[0]||{}),headerRow:1});
+          const osheet=makeSheet('Order',order),hsheet=makeSheet('History',history),csheet=makeSheet('CAD',cadRows);
+          osheet.type='orders';hsheet.type='history';csheet.type='cad';
+          const recognized=[classifyByColumns(osheet).role,classifyByColumns(hsheet).role,classifyByColumns(csheet).role];
+          prepRows(osheet);prepRows(hsheet);prepRows(csheet);
+          S.sheets=[osheet,hsheet];parseWorkbook({name:'BASE_ESTOQUE 16.11.xlsx'},wb);fromSheets();
+          const sumKnown=(rs,k)=>rs.reduce((a,r)=>a+(r[k]??0),0);
+          const result={recognized,stockSheets:wb.SheetNames,orderRead:S.orderReadStats,conflict:S.orderConflict33,cancelled:S.cancelled32.length,scopes:{}};
+          for(const [scope,rr] of [['all',S.data.orders],['valid',S.data.orders.filter(o=>o.validity>='2026-11-27')],['oxxo',S.data.orders.filter(o=>o.validity>='2026-11-27'&&o.network==='OXXO')],['shibata',S.data.orders.filter(o=>o.validity>='2026-11-27'&&norm(o.network).includes('shibata'))]]){
+            const eligible=rr.filter(o=>['initial','updated','billed','carWith','carWithout','pending'].every(k=>o[k]!=null));
+            result.scopes[scope]={groups:rr.length,knownGroups:eligible.length,unknownGroups:rr.length-eligible.length,knownLines:eligible.reduce((n,o)=>n+o.movementRows,0),totals:Object.fromEntries(['initial','updated','billed','carWith','carWithout','pending'].map(k=>[k,sumKnown(eligible,k)])),unclosed:eligible.filter(o=>Math.abs(o.updated-o.billed-o.carWith-o.carWithout-o.pending)>1e-6).length};
+          }
+          console.log('QA_V33_OPERACIONAL',JSON.stringify(result));
+          const c=compile();
+          const fields=['qty','updated','billed','marked','sem','pending'];
+          const rowScopes={};for(const [scope,rr] of [['all',c.os.filter(o=>!o.cancel)],['valid',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27')],['oxxo',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&o.net==='OXXO')],['shibata',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&norm(o.net).includes('shibata'))]]){const ok=rr.filter(o=>fields.every(k=>o[k]!=null));rowScopes[scope]={lines:rr.length,known:ok.length,totals:Object.fromEntries(fields.map(k=>[k,sumKnown(ok,k)])),unknown:rr.length-ok.length};}
+          console.log('QA_V33_LINHAS',JSON.stringify(rowScopes));
+          const rawKey=r=>[N(get(r,"n pedido ambev")||get(r,"numero pedido ambev")),N(get(r,"numero do item")),N(field(r,"clientId")),N(field(r,"eg"))].join("|");
+          const accepted=new Set(S.data.orders.filter(o=>['initial','updated','billed','carWith','carWithout','pending'].every(k=>o[k]!=null)).flatMap(o=>o.rawMovements.map(rawKey)));
+          const lost=c.os.filter(o=>!o.cancel&&fields.every(k=>o[k]!=null)&&!accepted.has(o.linekey));
+          const lostKeys=new Set(lost.map(o=>o.linekey)); 
+          console.log('P0_DIVERGENCIAS',JSON.stringify({count:lost.length,totals:Object.fromEntries(fields.map(k=>[k,sumKnown(lost,k)])),rows:lost.slice(0,40),groups:S.data.orders.filter(o=>o.rawMovements.some(r=>lostKeys.has(rawKey(r)))).map(o=>({order:o.order,eg:o.eg,client:o.client,issues:o.issuesInitial,unit:o.unit,rows:o.rawMovements.map(r=>({am:get(r,"n pedido ambev"),item:get(r,"numero do item"),unit:get(r,"unidade"),original:get(r,"qtd original"),updated:get(r,"qtd atualizada"),billed:get(r,"qtd faturada"),marked:get(r,"qtd carro com remessa"),without:get(r,"qtd carro sem remessa"),created:field(r,"created")}))}))}));
+          const manualCounts={},examples={};
+          const bump=(k,o)=>{manualCounts[k]=(manualCounts[k]||0)+1;(examples[k]??=[]);if(examples[k].length<3)examples[k].push(o)};
+          const journeys=by(c.os,o=>[o.erp,o.cli,o.eg,o.vo].join("|")),scopes=by(c.os,o=>[o.erp,o.cli,o.vo].join("|"));
+          for(const o of c.os.filter(o=>!o.cap)){
+            const prior=(journeys.get([o.erp,o.cli,o.eg,o.vo].join("|"))||[]).filter(p=>p!==o&&p.created&&o.created&&p.created<=o.created);
+            const captured=prior.filter(p=>p.cap&&p.cap<=o.created);
+            const previousManual=prior.filter(p=>!p.cap&&p.am===o.am&&p.created<o.created);
+            const other=(scopes.get([o.erp,o.cli,o.vo].join("|"))||[]).filter(p=>p.eg!==o.eg&&p.cancel&&p.cancelDate&&p.cancelDate<=o.created&&p.qty!=null&&p.qty===o.qty&&REC_PAIRS33.has(p.eg+":"+o.eg));
+            const k=captured.length?'antecedente captado mesmo SKU':previousManual.length?'antecedente manual mesmo pedido Ambev':other.length?'candidato CHAVEREC':'sem antecedente comprovado';
+            bump(k,{...o,prior:captured.slice(0,2),other:other.slice(0,2)});
+          }
+          console.log('P0_MANUAIS',JSON.stringify({counts:manualCounts,examples}));
+          const recIndex=by(c.os,o=>entryKey33(o.erp,o.cli,o.eg));const swaps=(S.rec33||[]).map(x=>({ ...x,oldRows:(recIndex.get(x.old)||[]),newRows:(recIndex.get(x.next)||[])}));
+          console.log('P0_REC',JSON.stringify({total:swaps.length,examples:swaps.slice(0,8),covabra:swaps.filter(x=>x.old.startsWith('8326722|786519|'))}));
+
+          const ay=S.data.orders.find(o=>o.order.trim()==='755471'&&o.clientId==='949167'&&o.eg==='181529'&&o.knownMovements34?.unknownRows>0);
+          if(!ay||ay.knownMovements34.billed!==40||ay.knownMovements34.updated!==40||ay.knownMovements34.knownRows!==2||ay.knownMovements34.unknownRows!==1||ay.pending!==null)throw Error('AYUMI: regression');
+          console.log('V34_AYUMI_ASSERT',JSON.stringify({erp:ay.order,client:ay.clientId,eg:ay.eg,subtotal:ay.knownMovements34,fullPending:ay.pending}));
+          const safeCsv=(rows,keys)=>[keys.join(';'),...rows.map(r=>keys.map(k=>'"'+String(r[k]??'').replace(/"/g,'""')+'"').join(';'))].join('\n');
+          const approved=JSON.parse(fs.readFileSync('versoes/v34-2026-12-03/CHAVEREC_HOMOLOGADAS.json','utf8')).approved;
+          const approvedMatch=s=>approved.some(a=>s.old===[a.erp,a.cliente,a.original].join('|')&&s.next===[a.erp,a.cliente,a.substituto].join('|')&&s.qty===a.qty&&s.creation===a.criacao&&s.vo===a.validade);
+          const exportRows=swaps.map(s=>{const a=s.oldRows.slice().sort((a,b)=>a.created.localeCompare(b.created))[0]||{},b=s.newRows.find(x=>!x.cancel)||{};return {rede:a.net,erp:a.erp,cliente:a.cli,sku_original:a.eg,produto_original:a.name,pedido_ambev_original:a.am,item_original:a.item,captacao_original:a.cap,criacao_original:a.created,cancelamento_original:a.cancelDate,status_original:a.status,sku_substituto:b.eg,produto_substituto:b.name,pedido_ambev_substituto:b.am,item_substituto:b.item,captacao_substituta:b.cap,criacao_substituta:b.created,status_substituto:b.status,validade_original:s.vo,entrada_cx:s.qty,pendente_substituto:b.pending,ean_original:a.ids?.[0]||'',ean_substituto:b.ids?.[0]||'',cad_status:s.cad?.status,cad_hl_original:s.cad?.original?.hl,cad_hl_substituto:s.cad?.substituto?.hl,cad_unidades_original:s.cad?.original?.units,cad_unidades_substituto:s.cad?.substituto?.units,cad_plt_original:s.cad?.original?.plt,cad_plt_substituto:s.cad?.substituto?.plt,validacao:approvedMatch(s)?'Confirmada usuaria':s.approved?'Padrao homologado e CAD equivalente':s.pattern?'Padrao homologado; CAD em conferencia':'Candidata - requer validacao'}}); 
+          fs.writeFileSync('/tmp/CHAVEREC_v36.csv','\uFEFF'+safeCsv(exportRows,Object.keys(exportRows[0])));
+          fs.writeFileSync('/tmp/CHAVEREC_v36_evidencias.json',JSON.stringify(swaps,null,2));
+          const confirmed=exportRows.filter(x=>x.validacao==='Confirmada usuaria');
+          if(confirmed.length!==approved.length)throw Error('Cadastro de aprovacoes nao reconciliado: '+confirmed.length+' / '+approved.length);
+          const groupedRec=[...by(exportRows,r=>r.sku_original+'|'+r.sku_substituto).values()].map(rs=>({original:rs[0].sku_original,produto_original:rs[0].produto_original,substituto:rs[0].sku_substituto,produto_substituto:rs[0].produto_substituto,casos:rs.length,confirmados:rs.filter(r=>r.validacao==='Confirmada usuaria').length,ean_igual:rs.filter(r=>r.ean_original&&r.ean_original===r.ean_substituto).length,volume_cx:rs.reduce((n,r)=>n+r.entrada_cx,0),exemplo:rs.find(r=>r.validacao!=='Confirmada usuaria')||rs[0]})).sort((a,b)=>b.casos-a.casos);
+          fs.writeFileSync('/tmp/CHAVEREC_v36_resumo_pares.json',JSON.stringify(groupedRec,null,2));
+          console.log('V34_REC_EXPORT',JSON.stringify({count:exportRows.length,confirmed:confirmed.length,confirmedCX:confirmed.reduce((n,r)=>n+r.entrada_cx,0),pending:exportRows.length-confirmed.length,pairs:groupedRec.map(({exemplo,...x})=>x)}));
+          const approved35=S.recApproved35||[];
+          const pending35=swaps.filter(x=>!x.approved);
+          if(approved35.filter(x=>x.individual).length!==7||approved35.some(x=>!x.individual&&(!x.pattern||x.cad?.status!=='CAD equivalente'))||approved35.some(x=>S.entry33.get(x.old)?.canonical!==S.entry33.get(x.next)?.canonical)||pending35.some(x=>S.entry33.get(x.next)?.qty!==null||!S.entry33.get(x.next)?.recCandidate35))throw Error('REC v35: regressao nas aprovacoes ou candidatas');
+          console.log('V35_REC_ASSERT',JSON.stringify({confirmed:approved35.length,candidates:pending35.length,confirmedCX:approved35.reduce((n,x)=>n+x.qty,0),candidateCX:pending35.reduce((n,x)=>n+x.qty,0),historySwaps:c.swapsLinked,historyPairs:c.pairs.length,activeLines:c.os.filter(x=>!x.cancel&&x.valid>='2026-11-27').length,activeLinked:c.os.filter(x=>!x.cancel&&x.valid>='2026-11-27'&&c.linked.has(x.key)).length}));
+
+          const cadSummary=[...by(swaps,s=>s.old.split('|')[2]+'>'+s.next.split('|')[2]).entries()].map(([pair,ss])=>({pair,casos:ss.length,volumeCX:ss.reduce((n,s)=>n+s.qty,0),approved:ss.filter(s=>s.approved).length,approvedCX:ss.filter(s=>s.approved).reduce((n,s)=>n+s.qty,0),pattern:ss[0].pattern,cad:ss[0].cad})).sort((a,b)=>b.volumeCX-a.volumeCX);
+          const classes=[...by(swaps,s=>s.individual?'Aprovacao individual':s.approved?'Padrao + CAD equivalente':s.pattern?s.cad.status:'Padrao nao aprovado').entries()].map(([status,ss])=>({status,count:ss.length,volumeCX:ss.reduce((n,s)=>n+s.qty,0)}));
+          console.log('V36_CAD_SUMMARY',JSON.stringify({classes,pairs:cadSummary}));
+          fs.writeFileSync('/tmp/CAD_v36_resumo.json',JSON.stringify({classes,pairs:cadSummary},null,2));
+          const orderByErp=by(c.os,o=>o.erp);
+          const residual=c.remaining.filter(x=>orderByErp.has(x.h.erp)).map(x=>{
+            const h=x.h,orders=orderByErp.get(h.erp)||[],same=orders.filter(o=>h.cnpj&&o.cnpj===h.cnpj);
+            const ids=new Set(h.ids||[]);
+            const prod=same.filter(o=>o.ids.some(i=>ids.has(i)));
+            const date=prod.filter(o=>(o.cap===h.cap||o.created===h.cap)&&o.vo===h.vo);
+            const reason=!same.length?'CNPJ diferente ou ausente':!prod.length?'Produto sem identidade direta (revisar CAD)':!date.length?'Data ou validade divergente':date.length>1?'Multiplicidade de linhas ou entradas':'Candidato direto residual';
+            return {reason,history:{...h,ids:[...ids]},method:x.method,orderExamples:(date.length?date:prod.length?prod:same.length?same:orders).slice(0,8)};
+          });
+          const residualClasses=[...by(residual,x=>x.reason).entries()].map(([reason,ss])=>({reason,count:ss.length,volumeCX:ss.reduce((n,x)=>n+(x.history.qty??0),0),examples:ss.slice(0,2)}));
+          console.log('V36_HISTORY_RESIDUAL',JSON.stringify({total:residual.length,classes:residualClasses.map(({examples,...x})=>x)}));
+          fs.writeFileSync('/tmp/HISTORY_v36_residuais.json',JSON.stringify(residual,null,2));
+
+          const cliByCnpj=new Map(),cnpjsByCli=new Map(),addMap=(m,k,v)=>{if(k&&v){if(!m.has(k))m.set(k,new Set());m.get(k).add(v)}};
+          for(const o of c.os){addMap(cliByCnpj,o.cnpj,o.cli);addMap(cnpjsByCli,o.cli,o.cnpj)}
+          const cadId=new Map();
+          for(const sh of S.chosen.cad||[])for(const r of sh.rows||[]){const eg=N(field(r,'eg'));if(!eg)continue;for(const k of ['ean13 sku','ean13 unitario','ean13sku','ean13unitario','cod sap','cod s4','cod prod'])addMap(cadId,N(get(r,k)),eg)}
+          const matchedGroups=new Set(c.linked), unmatchedByErp=by([...c.orderGroups.values()].filter(rs=>!matchedGroups.has(rs[0].key)),rs=>rs[0].erp);
+          const proposalsResidual=[];
+          for(const x of residual){
+            const h=x.history,ids=new Set(h.ids),mapped=new Set(h.ids.flatMap(i=>[...(cadId.get(i)||[])])),knownCli=cliByCnpj.get(h.cnpj)||new Set();
+            const rawPool=unmatchedByErp.get(h.erp)||[];
+            const compatible=rawPool.filter(rs=>rs.some(o=>o.ids.some(i=>ids.has(i))||mapped.has(o.eg)));
+            const identity=compatible.filter(rs=>rs[0].cnpj===h.cnpj||knownCli.size===1&&knownCli.has(rs[0].cli));
+            const dates=identity.filter(rs=>rs.some(o=>o.vo===h.vo&&(o.cap===h.cap||o.created===h.cap)));
+            const exactQty=dates.filter(rs=>{const e=S.entry33.get(entryKey33(rs[0].erp,rs[0].cli,rs[0].eg));return h.qty!=null&&e?.qty!=null&&Math.abs(e.qty-h.qty)<1e-6&&e.vo===h.vo});
+            const weakCnpj=compatible.filter(rs=>rs.some(o=>o.vo===h.vo&&(o.cap===h.cap||o.created===h.cap)));
+            const tier=exactQty.length===1?'Identidade e datas e quantidade exclusivas':exactQty.length>1?'Multipla identidade forte':dates.length?'Identidade e datas; quantidade a conferir':identity.length?'Identidade; datas a conferir':weakCnpj.length?'CNPJ sem de-para comprovado; produto e datas coincidem':compatible.length?'Produto coincide; identidade ou datas nao comprovadas':'Sem candidato livre';
+            proposalsResidual.push({tier,reason:x.reason,history:h,knownCli:[...knownCli],candidates:exactQty.map(rs=>rs[0].key),examples:(exactQty.length?exactQty:dates.length?dates:identity.length?identity:weakCnpj.length?weakCnpj:compatible).slice(0,3).map(rs=>rs.slice(0,5))});
+          }
+          const countsClaims=new Map();for(const x of proposalsResidual)if(x.candidates.length===1)addMap(countsClaims,x.candidates[0],JSON.stringify([x.history.erp,x.history.cnpj,x.history.code,x.history.ean,x.history.cap,x.history.vo]));
+          const ready=proposalsResidual.filter(x=>x.tier==='Identidade e datas e quantidade exclusivas'&&countsClaims.get(x.candidates[0])?.size===1);
+          const groupsRes=[...by(proposalsResidual,x=>x.tier).entries()].map(([tier,rs])=>({tier,count:rs.length,volumeCX:rs.reduce((n,x)=>n+(x.history.qty??0),0),examples:rs.slice(0,2)}));
+          console.log('P0_RESIDUAL_TIERS',JSON.stringify({groups:groupsRes.map(({examples,...x})=>x),exclusive:ready.length,exclusiveCX:ready.reduce((n,x)=>n+(x.history.qty??0),0),examples:ready.slice(0,3)}));
+          fs.writeFileSync('/tmp/P0_residual_clientes.json',JSON.stringify({groups:groupsRes,ready,all:proposalsResidual},null,2));
+          const linkedByRow=new Map();
+          for(const p of c.pairs)for(const o of p.group.rows)linkedByRow.set(o.linekey,p.h);
+          const manualKeys=by(c.os.filter(o=>!o.cap),o=>[o.erp,o.cli,o.eg,o.vo].join('|')), allJourney=by(c.os,o=>[o.erp,o.cli,o.eg,o.vo].join('|'));
+          const approvedNew=new Set((S.rec33||[]).filter(x=>x.approved).map(x=>x.next));
+          const candidateNew=new Set((S.rec33||[]).filter(x=>!x.approved).map(x=>x.next));
+          const manualJourneys=[];
+          for(const [key,ms] of manualKeys){
+            const all=allJourney.get(key)||[],capture=all.filter(o=>o.cap),am=by(ms,o=>o.am||'sem-pedido'),live=ms.filter(o=>!o.cancel),entry=S.entry33.get(entryKey33(ms[0].erp,ms[0].cli,ms[0].eg));
+            const linkedHist=[...new Set(all.map(o=>linkedByRow.get(o.linekey)).filter(Boolean))];
+            const tier=approvedNew.has(entryKey33(ms[0].erp,ms[0].cli,ms[0].eg))?'CHAVEREC homologada':candidateNew.has(entryKey33(ms[0].erp,ms[0].cli,ms[0].eg))?'CHAVEREC candidata':capture.length?'Com antecedente ECC; conferir jornada':linkedHist.length===1?'Manual com History unico':linkedHist.length>1?'Manual com multiplos History':am.size===1&&ms.length===1?'Manual unica sem History':am.size===1?'Manual com reprocessamentos sem History':'Manual com multiplos pedidos Ambev sem History';
+            manualJourneys.push({key,tier,rows:ms.length,activeRows:live.length,orders:am.size,entry:entry?.qty??null,historyQty:linkedHist.map(h=>h.qty),examples:all.slice(0,8)});
+          }
+          const manualSummary=[...by(manualJourneys,x=>x.tier).entries()].map(([tier,rs])=>({tier,journeys:rs.length,rows:rs.reduce((n,x)=>n+x.rows,0),activeRows:rs.reduce((n,x)=>n+x.activeRows,0),examples:rs.slice(0,2)}));
+          console.log('P0_MANUAL_JOURNEYS',JSON.stringify(manualSummary.map(({examples,...x})=>x)));
+          fs.writeFileSync('/tmp/P0_manual_jornadas.json',JSON.stringify({summary:manualSummary,journeys:manualJourneys},null,2));
+          const allGroupsByEntry=by(c.os,o=>entryKey33(o.erp,o.cli,o.eg));
+          const recHistory=(S.rec33||[]).filter(x=>x.approved).map(x=>{const a=allGroupsByEntry.get(x.old)||[],b=allGroupsByEntry.get(x.next)||[];return {...x,oldLinked:a.some(o=>c.linked.has(o.key)),newLinked:b.some(o=>c.linked.has(o.key)),newActive:b.some(o=>!o.cancel&&o.valid>='2026-11-27'),oldRows:a.slice(0,3),newRows:b.slice(0,3)}});
+          const recUnlinked=recHistory.filter(x=>!x.oldLinked||!x.newLinked);
+          console.log('P0_REC_HISTORY',JSON.stringify({approved:recHistory.length,bothLinked:recHistory.length-recUnlinked.length,missingEither:recUnlinked.length,missingActive:recUnlinked.filter(x=>x.newActive).length,examples:recUnlinked.slice(0,3)}));
+          fs.writeFileSync('/tmp/P0_REC_history.json',JSON.stringify(recUnlinked,null,2));
+          const cdMissing=S.data.orders.filter(o=>o.network==='OXXO'&&o.validity>='2026-11-27'&&o.orderType==='ASCD').map(o=>({erp:o.order,cli:o.clientId,client:o.client,eg:o.eg,name:o.skuName,center:getDpar(o),pending:o.pending}));
+          console.log('P0_OXXO_CD',JSON.stringify(cdMissing.slice(0,25)));
+
+          const entryStats={};for(const [scope,rr] of [['all',c.os.filter(o=>!o.cancel)],['valid',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27')],['oxxo',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&o.net==='OXXO')],['shibata',c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27'&&norm(o.net).includes('shibata'))]]){const g=by(rr,o=>entryKey33(o.erp,o.cli,o.eg)),e=[...g].map(([k,rows])=>({key:k,rows,e:S.entry33.get(k)})),known=e.filter(x=>x.e?.qty!=null),complete=known.filter(x=>x.rows.every(o=>['updated','billed','marked','sem','pending'].every(k=>o[k]!=null)));entryStats[scope]={keys:e.length,known:known.length,unknown:e.length-known.length,entry:sumKnown(known.map(x=>x.e),'qty'),matchedKeys:complete.length,rateBase:sumKnown(complete.map(x=>x.e),'qty'),rateBilled:sumKnown(complete.flatMap(x=>x.rows),'billed'),rateMarked:sumKnown(complete.flatMap(x=>x.rows),'marked'),examples:e.filter(x=>x.e?.qty==null).slice(0,4).map(x=>({key:x.key,reason:x.e?.method,cap:x.e?.capture,candidates:x.e?.firstCandidates}))};}
+          console.log('QA_V33_ENTRADA_UNICA',JSON.stringify(entryStats));
+          const erps=new Set(c.os.map(o=>o.erp)),common=c.entries.filter(h=>erps.has(h.erp));
+          const active=c.os.filter(o=>!o.cancel&&o.valid>='2026-11-27');
+          const linkedActive=active.filter(o=>c.linked.has(o.key));
+          console.log('QA_V33_HISTORY',JSON.stringify({entries:c.entries.length,commonERP:common.length,pairs:c.pairs.length,remaining:c.remaining.length,commonRemaining:c.remaining.filter(x=>erps.has(x.h.erp)).length,orderLines:c.os.length,activeLines:active.length,linkedActiveLines:linkedActive.length,linkedGroups:c.linked.size,swaps:c.swapsLinked,conflicts:c.conflicts,oxxo:c.pairs.filter(x=>x.h.erp==='69610056').map(x=>({ean:x.h.ean,qty:x.h.qty,egs:[...new Set(x.group.rows.map(o=>o.eg))]}))}));
+          const stockSummary={roles:Object.fromEntries(Object.entries(S.chosen).map(([k,v])=>[k,v.map(s=>s.tab)])),dataCounts:Object.fromEntries(['cad','malha','vd','grade','production','dpar'].map(k=>[k,S.data[k].length])),networks:{}};
+          for(const network of ['OXXO','SHIBATA']){
+            const rr=S.data.orders.filter(o=>norm(o.network).includes(norm(network))&&o.validity>='2026-11-27').map(o=>{const d=getDpar(o);S.channels[id(o)]={mode:o.orderType==='ASCD'?'CD':'VD',center:d.center,origin:'QA'};return analyze(o)});
+            const p=enrich31(rr),bad=p.cars.filter(c=>c.plt<24-1e-6||c.plt>28+1e-6||c.parts.some(x=>x.row.clientId!==c.clientId||!x.row.originDetails.some(o=>o.center===c.origin&&o.source!=='Estoque SP / sem Malha')));
+            const vd=rr.filter(r=>r.channel==='VD'&&r.pending>0),cd=rr.filter(r=>r.channel==='CD'&&r.pending>0),converted=vd.filter(r=>r.v31.whole!=null);
+            stockSummary.networks[network]={rows:rr.length,vd:vd.length,cd:cd.length,carCount:p.cars.length,badCars:bad.length,vdConverted:converted.length,vdBalanceError:converted.filter(r=>Math.abs(r.pendingPlt-r.v31.load-r.v31.noLoad-r.v31.desqualified-r.v31.fraction)>1e-5).length,cdStockKnown:cd.filter(r=>r.stock!=null).length,withoutMalha:vd.filter(r=>r.originDetails.some(o=>o.source==='Estoque SP / sem Malha')).length,heuristicPlans:p.plans.filter(x=>x.opt.includes('heurística')).length};
+          }
+          console.log('QA_V33_ESTOQUE',JSON.stringify(stockSummary));
+          `;
+          vm.runInContext(code,ctx,{timeout:360000});
+          JS
+          node --max-old-space-size=6144 /tmp/qa33.cjs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p0-residual-clientes-manuais
+          path: |
+            /tmp/CHAVEREC_v36.csv
+            /tmp/CHAVEREC_v36_evidencias.json
+            /tmp/CHAVEREC_v36_resumo_pares.json
+            /tmp/CAD_v36_resumo.json
+            /tmp/HISTORY_v36_residuais.json
+            /tmp/P0_residual_clientes.json
+            /tmp/P0_manual_jornadas.json
+            /tmp/P0_REC_history.json
