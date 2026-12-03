@@ -1788,7 +1788,11 @@ analyze=function(o){
  return r;
 };
 function flow31(skus,origins,targets,used){
- const ns=skus.length,no=origins.length,SRC=0,sk0=1,org0=sk0+ns,SNK=org0+no,N=SNK+1;
+ const ns=skus.length,no=origins.length,SRC=0,sk0=1;
+ const shared=new Map();
+ for(let i=0;i<ns;i++)for(let j=0;j<no;j++){const stock=skus[i].stocks.get(origins[j]);if(!(stock>0))continue;const key=(skus[i].physicalSku||skus[i].name)+"|"+j,p=shared.get(key)||{j,stock,used:0};p.stock=Math.min(p.stock,stock);p.used+=num31(used?.edge[i+"|"+j]);shared.set(key,p)}
+ let next=sk0+ns;for(const p of shared.values())p.node=next++;
+ const org0=next,SNK=org0+no,N=SNK+1;
  const edges=Array.from({length:N},()=>[]);
  function edge(a,b,c){let f={to:b,cap:c,back:edges[b].length,initial:c};let z={to:a,cap:0,back:edges[a].length,initial:0};edges[a].push(f);edges[b].push(z);return f;}
  const links=[];
@@ -1796,9 +1800,11 @@ function flow31(skus,origins,targets,used){
   edge(SRC,sk0+i,Math.max(0,skus[i].demand-num31(used?.sku[i])));
   for(let j=0;j<no;j++){
    const available=Math.max(0,num31(skus[i].stocks.get(origins[j]))-num31(used?.edge[i+"|"+j]));
-   if(available>0)links.push({i,j,ref:edge(sk0+i,org0+j,available)});
+   const p=shared.get((skus[i].physicalSku||skus[i].name)+"|"+j);
+   if(available>0&&p)links.push({i,j,ref:edge(sk0+i,p.node,available)});
   }
  }
+ for(const p of shared.values())edge(p.node,org0+p.j,Math.max(0,p.stock-p.used));
  for(let j=0;j<no;j++)edge(org0+j,SNK,targets?num31(targets[j])*24:1000000000);
  let max=0,level=[],it=[];
  while(true){
@@ -1815,8 +1821,9 @@ function planGroup31(group){
  const sm=new Map();
  for(const r of rows){
   const v=r.v31; if(!(r.ratio>0)||r.pendingPlt==null)continue;
-  const name=ksku(r);let e=sm.get(name);
-  if(!e){e={name,rows:[],demand:0,stocks:new Map()};sm.set(name,e);}
+  const physicalSku=ksku(r),authorized=(r.originDetails||[]).filter(x=>x.pallets!=null&&x.pallets>=0&&x.source!=="Estoque SP / sem Malha").map(x=>x.center).sort();
+  const name=physicalSku+"|"+authorized.join(",");let e=sm.get(name);
+  if(!e){e={name,physicalSku,rows:[],demand:0,stocks:new Map()};sm.set(name,e);}
   e.rows.push(r);e.demand+=v.whole;
   for(const x of r.originDetails||[]){
    if(x.pallets==null||x.pallets<0||x.source==="Estoque SP / sem Malha")continue;
@@ -1862,7 +1869,8 @@ function planGroup31(group){
   };
   for(let k=upper;k>bestCount;k--){find(0,k,Array(os.length).fill(0));if(found||limited)break;}
   if(limited)exact=false;
- }else if(upper>0)exact=false;
+ }else if(upper>0&&bestCount<upper)exact=false;
+ if(bestCount===upper)exact=true;
  const used={sku:Array(skus.length).fill(0),edge:{}};
  for(const a of bestFlow.alloc){used.sku[a.i]+=a.qty;used.edge[a.i+"|"+a.j]=a.qty;}
  const extra=flow31(skus,os,null,used);
@@ -1923,7 +1931,7 @@ function planGroup31(group){
   else if(v.fraction>0)v.reason="Não qualificado — pallet fracionado";
   else v.reason=v.load>0?"Forma carga":"Sem saldo";
  }
- return {cars,opt:exact?"Exaustivo/validado no modelo":"Busca heurística — conferir ótimo",origins:os};
+ return {cars,opt:exact?"Exaustivo/validado no modelo":"Busca heurística — conferir ótimo",origins:os,upperBound:upper,carCount:bestCount};
 }
 function enrich31(rows){
  if(V31.plans.has(rows))return V31.plans.get(rows);
@@ -2313,7 +2321,7 @@ function cdAndMixed31(rows){
   if(r.channel!=="CD"||!(r.pending>0))continue;
   const key=[r.network,r.clientId,r.eg,r.center].map(N).join("|");
   const old=consumed.get(key)||0;
-  const stock=r.stock==null?null:Math.max(0,r.stock);
+  const stock=r.stock==null?(r.center&&gradeFromEG(r.eg)&&S.data.grade.some(g=>stockCenter(g.center,"CD")===r.center)?0:null):Math.max(0,r.stock);
   const covered=stock==null?null:Math.min(Math.max(0,stock-old),Math.max(0,r.pending));
   r.cdQualifiedCX=covered;
   r.cdUncoveredCX=covered==null?null:Math.max(0,r.pending-covered);
