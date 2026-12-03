@@ -1,0 +1,22 @@
+name: Exportar HTML v39 homologacao
+on:
+  push:
+    branches: [qa/skol-20261127]
+    paths: ['.github/workflows/exportar_html_v39.yml']
+  workflow_dispatch:
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e9834d2fbd73f4605c598f35c22613e75c12e024
+      - name: Conferir HTML integral
+        run: |
+          git hash-object versoes/v39-2026-12-03/Carteira_Reversa_Gerencial_v39_ALERTAS_QA.html
+          test "$(git hash-object versoes/v39-2026-12-03/Carteira_Reversa_Gerencial_v39_ALERTAS_QA.html)" = "00105ee177a6a440ef7bd070d1b83f852c9e86f1"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Carteira_Reversa_HTML_v39
+          path: versoes/v39-2026-12-03/Carteira_Reversa_Gerencial_v39_ALERTAS_QA.html
+          if-no-files-found: error
