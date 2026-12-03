@@ -1,0 +1,54 @@
+name: QA v33 - diagnostico captação e CD
+on:
+  push:
+    branches: ['qa/skol-20261127']
+    paths: ['.github/workflows/qa_v33_diagnostico_entrada.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python - <<'PY'
+          import csv,zipfile,io,collections,json,datetime
+          csv.field_size_limit(100000000)
+          with zipfile.ZipFile('2026.11.27_10.22 ExportReportOrderItem ultimo.zip') as z:
+              raw=z.read(next(n for n in z.namelist() if n.lower().endswith('.csv'))).rstrip(b'\0')
+          try:txt=raw.decode('utf-8-sig')
+          except UnicodeDecodeError:txt=raw.decode('cp1252')
+          groups=collections.defaultdict(list); dates=collections.Counter(); sentinel=collections.Counter(); cdd=collections.Counter(); oxxo=collections.Counter()
+          def day(v):
+              for f in ('%d/%m/%Y','%Y-%m-%d'):
+                  try:return datetime.datetime.strptime(str(v)[:10],f).date().isoformat()
+                  except ValueError:pass
+              return ''
+          def cancel(r):return 'CANCELAD' in r['Status'].upper() or 'AGUARDANDO CANCELAMENTO' in r['Status'].upper() or bool(day(r['Data de Cancelamento']))
+          rd=csv.DictReader(io.StringIO(txt),delimiter=';')
+          cols=rd.fieldnames
+          for r in rd:
+              p,c,e=(r[x] for x in ('Nº Pedido ERP','Cliente EG','SKU EG'))
+              if not all((p,c,e)) or 'TESTE' in p.upper():continue
+              cap=day(r['Data Captação ECC']);cr=day(r['Data de Criação']);v=day(r['Data de Vencimento']);dates[cap[:4] or 'missing']+=1
+              groups[p,c,e].append((cap,cr,v,r['Qtd. Original'],r['Unidade'],cancel(r),r['Nº Pedido Ambev'],r['Número do Item'],r['Status'],r['Nome Rede']))
+              if cap=='2001-01-01':sentinel[(cr[:4],r['Status'])]+=1
+              if r['Nome Rede']=='OXXO' and r['Tipo Pedido']=='ASCD' and v>='2026-11-27' and not cancel(r):
+                  oxxo[(c,r['Nome Cliente SAP'])]+=1
+                  cdd[tuple((x,r[x]) for x in cols if x in ['Cliente EG','Nome Cliente SAP','Centro','Origem','Comercial','Tipo Pedido'])]+=1
+          out=collections.Counter();examples=[]
+          for k,rs in groups.items():
+              if not any(x[2]>='2026-11-27' and not x[5] for x in rs):continue
+              if any(x[0]=='2001-01-01' for x in rs):
+                  out['sentinel_keys']+=1
+                  if any(x[0] and x[0]!='2001-01-01' for x in rs):out['sentinel_with_real_capture']+=1
+                  else:out['sentinel_without_other_capture']+=1
+              d=min((x[0] for x in rs if x[0] and x[0]!='2001-01-01'),default='')
+              first=[x for x in rs if x[0]==d] if d else [x for x in rs if x[1]==min((v[1] for v in rs if v[1]),default='')]
+              cr=min((x[1] for x in first if x[1]),default='')
+              first=[x for x in first if x[1]==cr] if cr else first
+              if len({x[3] for x in first})>1:
+                  out['first_day_distinct_qty']+=1
+                  if len(examples)<12:examples.append({'key':k,'rows':rs[:12]})
+          print('QA_DATES_CD',json.dumps({'capture_years':dict(dates),'sentinel_status':[(str(k),v) for k,v in sentinel.most_common(20)],'active':dict(out),'ambiguous_examples':examples,'oxxo_CD':[(str(k),v) for k,v in oxxo.most_common()],'oxxo_centers':[(str(k),v) for k,v in cdd.most_common(20)]},ensure_ascii=False))
+          PY
