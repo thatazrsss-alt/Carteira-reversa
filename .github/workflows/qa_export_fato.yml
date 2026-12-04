@@ -1,0 +1,26 @@
+name: QA export Fato Carteira
+on:
+  push:
+    branches: [qa/skol-20261127]
+    paths: ['.github/workflows/qa_export_fato.yml']
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: |
+            Fato Carteira (15).xlsx
+            Order 3.zip
+            History.zip
+          sparse-checkout-cone-mode: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fato-carteira-bases
+          path: |
+            Fato Carteira (15).xlsx
+            Order 3.zip
+            History.zip
+          if-no-files-found: error
+          retention-days: 1
